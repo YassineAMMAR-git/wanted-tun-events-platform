@@ -9,7 +9,8 @@
     "typecheck": "tsc --noEmit",
     "save": "node scripts/save.mjs",
     "email:test": "tsx --conditions=react-server scripts/send-test-email.ts",
-    "content:translate": "tsx --conditions=react-server scripts/apply-content-translations.ts"
+    "content:translate": "tsx --conditions=react-server scripts/apply-content-translations.ts",
+    "test:packs": "tsx --require ./scripts/server-only-stub.cjs scripts/test-packs.mts"
   },
   "dependencies": {
     "dotenv": "17.3.1",

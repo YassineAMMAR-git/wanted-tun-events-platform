@@ -5,7 +5,7 @@ import { notFound } from "next/navigation";
 import { asc, eq, ne } from "drizzle-orm";
 import { getLocale, getTranslations } from "next-intl/server";
 import { db } from "@/db";
-import { ACTIVITY_TRANSLATABLE, activities, attendances, sessions, users } from "@/db/schema";
+import { ACTIVITY_TRANSLATABLE, activities, attendances, sessions, subscriptions, users } from "@/db/schema";
 import {
   addParticipantAction,
   removeParticipantAction,
@@ -19,6 +19,7 @@ import {
   formatDate,
   formatDateTime,
   formatDuration,
+  formatPrice,
   toAttendanceStatus,
   toDateTimeLocalValue,
   minutesToHoursInput,
@@ -71,9 +72,10 @@ export default async function AdminSessionDetail({
   await closeConfirmations();
   const [participants, clients, manualPrice] = await Promise.all([
     db
-      .select({ attendance: attendances, user: users })
+      .select({ attendance: attendances, user: users, subscriptionKind: subscriptions.kind })
       .from(attendances)
       .innerJoin(users, eq(users.id, attendances.userId))
+      .leftJoin(subscriptions, eq(subscriptions.id, attendances.subscriptionId))
       .where(eq(attendances.sessionId, sessionId))
       .orderBy(asc(users.lastName)),
     db.select().from(users).where(ne(users.role, "admin")).orderBy(asc(users.lastName)),
@@ -202,6 +204,7 @@ export default async function AdminSessionDetail({
               <tr>
                 <th>{t("colParticipant")}</th>
                 <th>{t("colContact")}</th>
+                <th>{t("colPack")}</th>
                 <th>{t("colStatus")}</th>
                 <th>{t("colResponse")}</th>
                 <th>{t("colActions")}</th>
@@ -224,6 +227,13 @@ export default async function AdminSessionDetail({
                           {participant.user.phone}
                         </span>
                       ) : null}
+                    </td>
+                    <td className="text-xs text-zinc-600">
+                      {participant.subscriptionKind === "membership"
+                        ? t("packMembership", { id: participant.attendance.subscriptionId ?? 0 })
+                        : participant.subscriptionKind === "ticket"
+                          ? t("packTicket")
+                          : t("packManual", { amount: formatPrice(participant.attendance.amountCents ?? 0, locale) })}
                     </td>
                     <td>
                       <span className={`badge ${ATTENDANCE_STATUS[status].className}`}>
@@ -268,7 +278,7 @@ export default async function AdminSessionDetail({
               })}
               {participants.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="text-center text-zinc-500">
+                  <td colSpan={6} className="text-center text-zinc-500">
                     {t("empty")}
                   </td>
                 </tr>
@@ -279,7 +289,7 @@ export default async function AdminSessionDetail({
 
         <Card className="mt-5">
           <h3 className="text-base font-bold text-zinc-900">{t("addTitle")}</h3>
-          <form action={addParticipantAction} className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-end">
+          <form id="add-participant" action={addParticipantAction} className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-end">
             <input type="hidden" name="sessionId" value={session.id} />
             <div className="flex-1">
               <label className="label" htmlFor="userId">
@@ -314,6 +324,13 @@ export default async function AdminSessionDetail({
             </button>
           </form>
           <p className="mt-2 text-xs text-zinc-500">{t("amountHint")}</p>
+          <label className="mt-3 flex items-start gap-2 text-sm text-zinc-700">
+            <input type="checkbox" name="outsidePack" form="add-participant" className="mt-1" />
+            <span>
+              {t("outsidePack")}
+              <span className="mt-0.5 block text-xs text-zinc-500">{t("outsidePackHint")}</span>
+            </span>
+          </label>
         </Card>
       </section>
     </div>

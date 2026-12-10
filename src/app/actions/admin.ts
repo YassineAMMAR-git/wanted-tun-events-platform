@@ -4,7 +4,7 @@ import "server-only";
 import { redirect } from "next/navigation";
 import { after } from "next/server";
 import { revalidatePath } from "next/cache";
-import { and, eq, inArray, isNotNull, lte, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   ACTIVITY_TRANSLATABLE,
@@ -26,17 +26,20 @@ import {
   type Activity,
   type SessionRow,
 } from "@/db/schema";
-import { hashPassword, randomToken, requireAdmin, revokeUserSessions, sendVerificationEmail } from "@/lib/auth";
+import { hashPassword, requireAdmin, revokeUserSessions, sendVerificationEmail } from "@/lib/auth";
 import { ADMIN_CLIENT_FIELDS, adminCreateClientSchema, adminUpdateClientSchema } from "@/lib/validation/account";
 import { firstIssueMessage, readFields } from "@/lib/validation/form";
+import { activateSubscription, defaultManualPriceCents, membershipEndsAt } from "@/lib/subscriptions";
 import {
-  activateSubscription,
-  defaultManualPriceCents,
-  fillMembershipSessions,
-  grantAttendances,
-  membershipEndsAt,
-  packSlotsLeft,
-} from "@/lib/subscriptions";
+  addParticipant,
+  changeSession,
+  createSessionWithPacks,
+  deleteSessionWithPacks,
+  grantAttendancesIn,
+  isPackGuardError,
+  removeParticipant,
+  withPackLock,
+} from "@/lib/packs";
 import { runReminderJob } from "@/lib/reminders";
 import { announceNewSession } from "@/lib/announcements";
 import { cancelOpenPaymentLinks } from "@/lib/viva/payments";
@@ -444,7 +447,8 @@ export async function createSessionAction(formData: FormData): Promise<void> {
   const startsAt = parseParisDateTime(str(formData, "startsAt"));
   if (!activityId || !startsAt) redirect(withMessage(`/admin/activites/${activityId}`, "erreur", "dateRequired"));
 
-  const [created] = await db.insert(sessions).values({
+  // Les abonnés à qui il reste des séances dans leur pack y sont inscrits (jamais au-delà de leurs séances payées).
+  const created = await createSessionWithPacks({
     activityId,
     title: str(formData, "title") || null,
     startsAt,
@@ -453,10 +457,7 @@ export async function createSessionAction(formData: FormData): Promise<void> {
     notes: str(formData, "notes") || null,
     translations: readTranslations(formData, SESSION_TRANSLATABLE),
     status: "scheduled",
-  }).returning({ id: sessions.id });
-
-  // Les abonnés à qui il reste des séances dans leur pack y sont inscrits.
-  await fillMembershipSessions(activityId);
+  });
 
   // Case cochée : tous les clients sont prévenus par e-mail, en arrière-plan (l'administration n'attend pas les envois).
   // Rien pour une activité masquée ou une date passée (voir announceNewSession).
@@ -479,27 +480,55 @@ export async function updateSessionAction(formData: FormData): Promise<void> {
   const startsAt = parseParisDateTime(str(formData, "startsAt"));
   const backTo = str(formData, "redirectTo") === "session" ? `/admin/seances/${id}` : activityId ? `/admin/activites/${activityId}` : "/admin/seances";
   if (!startsAt) redirect(withMessage(backTo, "erreur", "dateInvalid"));
-  const before = await loadSessionWithActivity(id);
-  const [updated] = await db
-    .update(sessions)
-    .set({
+  // Packs remis au juste compte dans la même transaction : séance annulée ou reportée remplacée par la suivante ;
+  // séance reprogrammée reprise par ses abonnés, qui rendent alors leur séance de remplacement.
+  const change = await runPackOperation(backTo, () =>
+    changeSession(id, {
       title: str(formData, "title") || null,
       startsAt,
       durationMinutes: durationMinutes(formData),
       location: str(formData, "location") || null,
       notes: str(formData, "notes") || null,
       translations: readTranslations(formData, SESSION_TRANSLATABLE),
-      status: str(formData, "status") || "scheduled",
-    })
-    .where(eq(sessions.id, id))
-    .returning();
-  // Date, lieu, durée, intitulé, informations ou statut modifiés : les inscrits sont prévenus par e-mail.
-  if (before && updated) await notifySessionChange(before.session, updated, before.activity);
-  // Packs remis au juste compte : séance annulée ou reportée remplacée par la suivante ; séance reprogrammée
-  // reprise par ses abonnés, qui rendent alors leur séance de remplacement.
-  if (updated) await fillMembershipSessions(updated.activityId, { changedSessionId: id });
+      status: sessionStatus(str(formData, "status")),
+    }),
+  );
+  if (change.result === "notFound") redirect(withMessage(backTo, "erreur", "sessionNotFound"));
+  if (change.result === "startedWithPacks") redirect(withMessage(backTo, "erreur", "sessionStatusPast"));
+  // Date, lieu, durée, intitulé, informations ou statut modifiés : les inscrits (après remise au juste compte) sont prévenus.
+  await notifySessionChangeSafely(change.before, change.after);
   revalidatePath("/admin/seances");
   redirect(withMessage(backTo, "ok", "sessionUpdated"));
+}
+
+const SESSION_STATUSES = ["scheduled", "cancelled", "postponed"] as const;
+/** Statut d'une séance saisi dans un formulaire : toute autre valeur est ramenée à « maintenue ». */
+const sessionStatus = (value: string): (typeof SESSION_STATUSES)[number] =>
+  (SESSION_STATUSES as readonly string[]).includes(value) ? (value as (typeof SESSION_STATUSES)[number]) : "scheduled";
+
+/**
+ * Exécute une opération sur les packs. Si le garde-fou de la base la refuse (elle aurait donné à un client plus de
+ * séances que payé), rien n'est enregistré et l'administration voit un message au lieu d'une erreur.
+ */
+async function runPackOperation<T>(back: string, operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    if (!isPackGuardError(error)) throw error;
+    console.error("[packs] opération refusée par le garde-fou", error);
+    redirect(withMessage(back, "erreur", "packGuard"));
+  }
+}
+
+/** E-mails de changement de séance : un envoi impossible ne bloque pas la modification, déjà enregistrée. */
+async function notifySessionChangeSafely(before: SessionRow, after: SessionRow): Promise<void> {
+  const activity = (await db.select().from(activities).where(eq(activities.id, after.activityId)).limit(1))[0];
+  if (!activity) return;
+  try {
+    await notifySessionChange(before, after, activity);
+  } catch (error) {
+    console.error("[mail] e-mails de changement de séance impossibles", error);
+  }
 }
 
 async function loadSessionWithActivity(id: number) {
@@ -619,13 +648,12 @@ export async function setSessionStatusAction(formData: FormData): Promise<void> 
   const requested = str(formData, "redirectTo");
   const redirectTo = requested.startsWith("/admin/") ? requested : "/admin/seances";
 
-  const row = await loadSessionWithActivity(id);
-  const [updated] = await db.update(sessions).set({ status }).where(eq(sessions.id, id)).returning();
+  // Packs remis au juste compte (séance annulée, reportée ou reprogrammée) dans la même transaction : voir changeSession.
+  const change = await runPackOperation(redirectTo, () => changeSession(id, { status: sessionStatus(status) }));
+  if (change.result === "notFound") redirect(withMessage(redirectTo, "erreur", "sessionNotFound"));
+  if (change.result === "startedWithPacks") redirect(withMessage(redirectTo, "erreur", "sessionStatusPast"));
   // Annulation, report ou reprogrammation : les inscrits sont prévenus par e-mail.
-  if (row && updated) await notifySessionChange(row.session, updated, row.activity);
-
-  // Packs remis au juste compte (séance annulée, reportée ou reprogrammée) : voir fillMembershipSessions.
-  if (row) await fillMembershipSessions(row.session.activityId, { changedSessionId: id });
+  await notifySessionChangeSafely(change.before, change.after);
 
   revalidatePath(redirectTo);
   redirect(withMessage(redirectTo, "ok", "sessionStatusUpdated"));
@@ -636,24 +664,10 @@ export async function deleteSessionAction(formData: FormData): Promise<void> {
   const id = num(formData, "id");
   const activityId = num(formData, "activityId");
   const back = activityId ? `/admin/activites/${activityId}` : "/admin/seances";
-  // Une séance passée est décomptée des packs de ses abonnés : la supprimer leur rendrait une séance.
-  // Si elle n'a pas eu lieu, il faut l'annuler (elle est alors remplacée par la suivante).
-  const [counted] = await db
-    .select({ id: attendances.id })
-    .from(attendances)
-    .innerJoin(sessions, eq(sessions.id, attendances.sessionId))
-    .where(
-      and(
-        eq(attendances.sessionId, id),
-        isNotNull(attendances.subscriptionId),
-        eq(sessions.status, "scheduled"),
-        lte(sessions.startsAt, new Date()),
-      ),
-    )
-    .limit(1);
-  if (counted) redirect(withMessage(back, "erreur", "sessionDeletePast"));
-  const [deleted] = await db.delete(sessions).where(eq(sessions.id, id)).returning({ activityId: sessions.activityId });
-  if (deleted) await fillMembershipSessions(deleted.activityId);
+  // Une séance passée est décomptée des packs de ses abonnés : la supprimer leur rendrait une séance (refusé).
+  // Séance à venir : ses abonnés reçoivent une séance de remplacement, dans la même transaction.
+  const result = await runPackOperation(back, () => deleteSessionWithPacks(id));
+  if (result === "startedWithPacks") redirect(withMessage(back, "erreur", "sessionDeletePast"));
   redirect(withMessage(activityId ? `/admin/activites/${activityId}` : "/admin/seances", "ok", "sessionDeleted"));
 }
 
@@ -676,47 +690,19 @@ export async function addParticipantAction(formData: FormData): Promise<void> {
   await requireAdmin();
   const sessionId = num(formData, "sessionId");
   const userId = num(formData, "userId");
+  const back = `/admin/seances/${sessionId}`;
   const row = await loadSessionWithActivity(sessionId);
-  // Rattachement à l'abonnement actif du client pour cette activité, s'il en a un (jamais au billet d'une autre date) :
-  // la séance est alors prise sur son pack, s'il lui en reste à attribuer ; sinon elle lui est offerte en plus.
-  const membership = (
-    await db
-      .select({ id: subscriptions.id, sessionsIncluded: subscriptions.sessionsIncluded })
-      .from(subscriptions)
-      .innerJoin(sessions, eq(sessions.activityId, subscriptions.activityId))
-      .where(
-        and(
-          eq(sessions.id, sessionId),
-          eq(subscriptions.userId, userId),
-          eq(subscriptions.kind, "membership"),
-          eq(subscriptions.status, "active"),
-        ),
-      )
-      .limit(1)
-  )[0];
-  const subscription =
-    membership && (await packSlotsLeft(membership.id, membership.sessionsIncluded)) > 0 ? membership : null;
-
-  // Ajouté par l'administration : sa présence est confirmée d'office.
-  const inserted = await db
-    .insert(attendances)
-    .values({
-      sessionId,
-      userId,
-      subscriptionId: subscription?.id ?? null,
-      // Place hors abonnement : son montant compte dans le chiffre d'affaires (prix de l'activité si non saisi, 0 si offerte).
-      // Prise sur le pack du client : déjà comptée avec l'abonnement.
-      amountCents: subscription ? null : await manualAmountCents(formData, row?.activity.id ?? 0),
-      status: "confirmed",
-      respondedAt: new Date(),
-      responseChannel: "administration",
-      token: randomToken(),
-    })
-    .onConflictDoNothing()
-    .returning({ id: attendances.id });
+  if (!row) redirect(withMessage("/admin/seances", "erreur", "sessionNotFound"));
+  // Abonné à l'activité : la séance est prise sur son pack (jamais en plus), sauf « hors abonnement » coché.
+  // Place hors abonnement : son montant compte dans le chiffre d'affaires (prix de l'activité si non saisi, 0 si offerte).
+  const outsidePack = bool(formData, "outsidePack");
+  const amountCents = await manualAmountCents(formData, row.activity.id);
+  const { result } = await runPackOperation(back, () => addParticipant({ sessionId, userId, outsidePack, amountCents }));
+  if (result === "packFull") redirect(withMessage(back, "erreur", "participantPackFull"));
+  if (result === "notFound") redirect(withMessage("/admin/seances", "erreur", "sessionNotFound"));
   // Le client est prévenu de son inscription (pas s'il était déjà inscrit, ni pour une séance passée ou arrêtée).
-  if (inserted[0] && row) await notifyParticipantAdded(userId, row.session, row.activity);
-  redirect(withMessage(`/admin/seances/${sessionId}`, "ok", "participantAdded"));
+  if (result !== "already") await notifyParticipantAdded(userId, row.session, row.activity);
+  redirect(withMessage(back, "ok", result === "packSwapped" ? "participantAddedSwapped" : "participantAdded"));
 }
 
 /** Montant saisi pour un ajout manuel (en euros) ; vide ou invalide : prix proposé de l'activité. */
@@ -784,16 +770,11 @@ export async function removeParticipantAction(formData: FormData): Promise<void>
   await requireAdmin();
   const id = num(formData, "id");
   const sessionId = num(formData, "sessionId");
-  const [removed] = await db
-    .delete(attendances)
-    .where(eq(attendances.id, id))
-    .returning({ subscriptionId: attendances.subscriptionId, userId: attendances.userId });
-  // Séance prise sur un pack : elle n'est plus décomptée, le client est inscrit à une autre séance (pas celle-ci).
-  if (removed?.subscriptionId) {
-    const [session] = await db.select({ activityId: sessions.activityId }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
-    if (session) await fillMembershipSessions(session.activityId, { skipSessionId: sessionId, userId: removed.userId });
-  }
-  redirect(withMessage(`/admin/seances/${sessionId}`, "ok", "participantRemoved"));
+  const back = `/admin/seances/${sessionId}`;
+  // Séance d'un pack déjà passée : refusé (elle est décomptée). Séance à venir : le client est inscrit à une autre.
+  const result = await runPackOperation(back, () => removeParticipant(id, sessionId));
+  if (result === "consumed") redirect(withMessage(back, "erreur", "participantRemovePast"));
+  redirect(withMessage(back, "ok", "participantRemoved"));
 }
 
 export async function deleteSessionDocumentAction(formData: FormData): Promise<void> {
@@ -902,22 +883,26 @@ export async function setSubscriptionStatusAction(formData: FormData): Promise<v
     const before = (
       await db.select({ paymentStatus: subscriptions.paymentStatus }).from(subscriptions).where(eq(subscriptions.id, id)).limit(1)
     )[0];
-    const [updated] = await db
-      .update(subscriptions)
-      .set({ paymentStatus: "paid", status: "active" })
-      .where(and(eq(subscriptions.id, id), eq(subscriptions.userId, userId)))
-      .returning();
     // Paiement validé à la main = achat : comme en ligne, une séance à moins de 48 h peut faire partie du pack.
     // Pas pour une commande déjà payée (ce serait un complément de pack, jamais pris à la dernière minute).
-    if (updated) await grantAttendances(updated, { lastMinute: before?.paymentStatus !== "paid" });
+    await withSubscriptionLock(id, async (tx) => {
+      const [updated] = await tx
+        .update(subscriptions)
+        .set({ paymentStatus: "paid", status: "active" })
+        .where(and(eq(subscriptions.id, id), eq(subscriptions.userId, userId)))
+        .returning();
+      if (updated) await grantAttendancesIn(tx, updated, { lastMinute: before?.paymentStatus !== "paid" });
+    });
   } else if (action === "extend") {
     // Une séance offerte : le pack s'agrandit d'une séance, et l'abonnement repart s'il était terminé.
-    const [updated] = await db
-      .update(subscriptions)
-      .set({ sessionsIncluded: sql`${subscriptions.sessionsIncluded} + 1`, status: "active" })
-      .where(and(eq(subscriptions.id, id), eq(subscriptions.kind, "membership")))
-      .returning();
-    if (updated) await grantAttendances(updated);
+    await withSubscriptionLock(id, async (tx) => {
+      const [updated] = await tx
+        .update(subscriptions)
+        .set({ sessionsIncluded: sql`${subscriptions.sessionsIncluded} + 1`, status: "active" })
+        .where(and(eq(subscriptions.id, id), eq(subscriptions.kind, "membership")))
+        .returning();
+      if (updated) await grantAttendancesIn(tx, updated);
+    });
   }
 
   const requested = str(formData, "redirectTo");
@@ -926,14 +911,20 @@ export async function setSubscriptionStatusAction(formData: FormData): Promise<v
   redirect(withMessage(redirectTo, "ok", action === "extend" ? "packSessionAdded" : "subscriptionUpdated"));
 }
 
+/** Opération sur un abonnement, sous le verrou des packs de son activité (voir withPackLock). */
+async function withSubscriptionLock(id: number, work: Parameters<typeof withPackLock<void>>[1]): Promise<void> {
+  const row = (await db.select({ activityId: subscriptions.activityId }).from(subscriptions).where(eq(subscriptions.id, id)).limit(1))[0];
+  if (row) await withPackLock([row.activityId], work);
+}
+
 /* ------------------------- abonnés d'une formule ------------------------- */
 
 /** Référence de paiement d'un abonnement ajouté par l'administration (aucun paiement en ligne). */
 const ADMIN_PAYMENT_REFERENCE = "administration";
 
 /** Libère les séances à venir réservées par un abonnement (retrait du client ou changement de formule). */
-async function releaseUpcomingAttendances(subscriptionId: number): Promise<void> {
-  await db
+async function releaseUpcomingAttendances(subscriptionId: number, tx: Pick<typeof db, "delete"> = db): Promise<void> {
+  await tx
     .delete(attendances)
     .where(
       and(
@@ -1073,19 +1064,21 @@ export async function changeSubscriptionPlanAction(formData: FormData): Promise<
   }
 
   // Le pack prend la taille de la nouvelle formule ; les séances déjà décomptées le restent.
-  const [updated] = await db
-    .update(subscriptions)
-    .set({
-      planId: target.id,
-      activityId: target.activityId,
-      sessionsIncluded: target.sessionsIncluded,
-    })
-    .where(and(eq(subscriptions.id, id), eq(subscriptions.planId, current.plan.id)))
-    .returning();
-  if (updated) {
-    await releaseUpcomingAttendances(id);
-    if (updated.status === "active") await grantAttendances(updated);
-  }
+  await withPackLock([current.plan.activityId, target.activityId], async (tx) => {
+    const [updated] = await tx
+      .update(subscriptions)
+      .set({
+        planId: target.id,
+        activityId: target.activityId,
+        sessionsIncluded: target.sessionsIncluded,
+      })
+      .where(and(eq(subscriptions.id, id), eq(subscriptions.planId, current.plan.id)))
+      .returning();
+    if (!updated) return;
+    // Les séances à venir de l'ancienne activité sont libérées, puis celles de la nouvelle attribuées.
+    await releaseUpcomingAttendances(id, tx);
+    if (updated.status === "active") await grantAttendancesIn(tx, updated);
+  });
 
   revalidatePath("/admin/abonnements");
   redirect(withMessage(back, "ok", "planChanged"));

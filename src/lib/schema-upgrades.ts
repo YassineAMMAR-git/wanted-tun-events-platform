@@ -1,12 +1,16 @@
 import { sql } from "drizzle-orm";
 import { db } from "@/db";
 import { autoConfirmAttendances } from "@/lib/attendance-confirmation";
+import { installPackGuard } from "@/lib/pack-guard";
 
 /**
  * Mises à niveau de la base, exécutées au démarrage du serveur (voir src/instrumentation.ts) avant toute requête :
  * le code peut être déployé sans lancer « drizzle-kit push » à la main. Chaque étape est sans effet si elle est déjà faite.
  */
 export async function runSchemaUpgrades(): Promise<void> {
+  // Garde-fou des packs : la base refuse toute opération qui donnerait à un client plus de séances que payé.
+  await installPackGuard();
+
   // Annonces de nouvelles séances : désinscription par lien.
   await db.execute(sql`alter table users add column if not exists announcements_opt_out boolean not null default false`);
   await db.execute(sql`alter table users add column if not exists unsubscribe_token varchar(64)`);

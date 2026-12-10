@@ -22,9 +22,10 @@ import {
   togglePlanAction,
   updatePlanAction,
 } from "@/app/actions/admin";
-import { SUBSCRIPTION_STATUS, formatPrice, toSubscriptionStatus } from "@/lib/format";
+import { SUBSCRIPTION_STATUS, formatDateTime, formatPrice, toSubscriptionStatus } from "@/lib/format";
 import { loadPromotions, promoPlanOptions } from "@/lib/promotions";
 import { PACK_SESSIONS_USED } from "@/lib/subscriptions";
+import { listOverfilledPacks } from "@/lib/packs";
 import { localize } from "@/lib/i18n/content";
 import { Card, SectionTitle, Stat } from "@/components/ui";
 import { Flash } from "@/components/flash";
@@ -155,9 +156,44 @@ export default async function AdminPlansPage({
     </>
   );
 
+  // Packs qui détiennent plus de séances que payé (écarts anciens : jamais corrigés automatiquement).
+  const overfilled = await listOverfilledPacks();
+
   return (
     <div className="space-y-6">
       <Flash ok={ok} erreur={erreur} />
+
+      {overfilled.length > 0 ? (
+        <section id="packs-a-verifier" className="card scroll-mt-20 border-rose-200 p-5">
+          <h2 className="text-base font-bold text-rose-700">{t("overfilledTitle", { count: overfilled.length })}</h2>
+          <p className="mt-1 text-sm text-zinc-600">{t("overfilledText")}</p>
+          <ul className="mt-4 space-y-3 text-sm">
+            {overfilled.map((pack) => (
+              <li key={pack.subscriptionId} className="rounded-xl border border-zinc-200 p-3">
+                <p>
+                  <Link href={`/admin/clients/${pack.userId}`} className="font-semibold text-zinc-900 hover:text-gold-dark">
+                    {pack.firstName} {pack.lastName}
+                  </Link>{" "}
+                  · {pack.activityName} ·{" "}
+                  {t("overfilledCount", { id: pack.subscriptionId, held: pack.held, included: pack.sessionsIncluded })}
+                </p>
+                {pack.upcoming.length > 0 ? (
+                  <p className="mt-1 flex flex-wrap gap-2 text-xs">
+                    <span className="text-zinc-500">{t("overfilledUpcoming")}</span>
+                    {pack.upcoming.map((item) => (
+                      <Link key={item.sessionId} href={`/admin/seances/${item.sessionId}`} className="badge border-zinc-300 bg-zinc-50 hover:text-gold-dark">
+                        {formatDateTime(item.startsAt, locale)}
+                      </Link>
+                    ))}
+                  </p>
+                ) : (
+                  <p className="mt-1 text-xs text-zinc-500">{t("overfilledNoUpcoming")}</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       <section id="abonnes" className="scroll-mt-20">
         <SectionTitle eyebrow={t("subscribersEyebrow")} title={t("subscribersTitle")} subtitle={t("subscribersSubtitle")} />
