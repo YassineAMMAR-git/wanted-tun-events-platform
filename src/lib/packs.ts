@@ -25,6 +25,17 @@ import { AUTO_CONFIRM_CHANNEL, requiresConfirmation } from "@/lib/attendance-con
  *     futur erroné ne peut donc pas donner une séance de trop : l'opération échoue au lieu de l'accorder.
  *
  * Séances décomptées : celles du pack qui ont commencé (présent ou absent). Séances restantes = payées − décomptées.
+ *
+ * SÉANCES À ATTRIBUER (subscriptions.sessions_pending) : les séances payées qui n'ont pas encore de date. C'est un
+ * compteur ENREGISTRÉ, jamais déduit d'un calcul : un pack ne reçoit automatiquement une séance que s'il en a à
+ * attribuer. Il n'augmente que pour des raisons précises, toutes dans ce module :
+ *   - achat (ou réactivation d'une commande annulée) : séances payées − séances détenues ;
+ *   - une de SES séances est annulée, reportée ou supprimée avant d'avoir eu lieu : + 1 ;
+ *   - l'administration le retire d'une de SES séances à venir : + 1 ;
+ *   - « + 1 séance » : + 1.
+ * Il diminue de 1 à chaque séance attribuée, et quand une de ses séances annulées est reprogrammée. Ainsi, une séance
+ * perdue pour une autre raison (suppression en base, ancienne erreur…) ne crée jamais de crédit caché qui serait
+ * distribué au prochain ajout de séance à des clients que ce changement ne concerne pas.
  */
 
 /** Connexion ou transaction : les fonctions du module s'exécutent dans la transaction verrouillée de l'appelant. */
@@ -61,6 +72,28 @@ export function isPackGuardError(error: unknown): boolean {
  * La table est nommée en toutes lettres : la requête qui l'utilise doit porter sur « subscriptions », sans alias.
  */
 export const PACK_SESSIONS_USED = sql<number>`(select count(*) from attendances a join sessions s on s.id = a.session_id where a.subscription_id = subscriptions.id and s.status = 'scheduled' and s.starts_at <= now())::int`;
+
+/** Séances détenues par un abonnement (séances maintenues, passées ou à venir). Même règle d'écriture que ci-dessus. */
+const PACK_SESSIONS_HELD = sql<number>`(select count(*) from attendances a join sessions s on s.id = a.session_id where a.subscription_id = subscriptions.id and s.status = 'scheduled')::int`;
+
+/**
+ * Valeurs à enregistrer quand une commande devient active. Première activation (ou réactivation d'une commande
+ * annulée) : toutes les séances payées qui ne sont pas détenues sont à attribuer. Abonnement déjà actif ou terminé :
+ * rien ne change (un second clic, un second avis de paiement ne recréent pas de séances à attribuer).
+ */
+export function packOpeningValues(previousStatus: string) {
+  return previousStatus === "pending" || previousStatus === "cancelled"
+    ? { sessionsPending: sql<number>`greatest(${subscriptions.sessionsIncluded} - ${PACK_SESSIONS_HELD}, 0)` }
+    : {};
+}
+
+/** Ajoute (delta > 0) ou retire (delta < 0) des séances à attribuer, sans jamais descendre sous 0. */
+async function addPending(tx: Executor, subscriptionId: number, delta: number): Promise<void> {
+  await tx
+    .update(subscriptions)
+    .set({ sessionsPending: sql`greatest(${subscriptions.sessionsPending} + ${delta}, 0)` })
+    .where(eq(subscriptions.id, subscriptionId));
+}
 
 /** Séances détenues par un pack (sur des séances maintenues), de la plus proche à la plus lointaine. */
 async function heldSessions(tx: Executor, subscriptionId: number) {
@@ -135,6 +168,8 @@ export type PackParams = {
   lastMinute?: boolean;
   /** Séance d'où l'administration vient de retirer le client : elle ne lui est pas réattribuée tout de suite. */
   skipSessionId?: number;
+  /** Nombre maximal de séances à attribuer (séances à attribuer du pack). Sans limite : aperçu avant paiement. */
+  limit?: number;
 };
 
 /**
@@ -149,7 +184,9 @@ export async function planPackSessions(
   params: PackParams,
   tx: Executor = db,
 ): Promise<{ sessions: { id: number; startsAt: Date }[]; fullBefore: number; unassigned: number }> {
-  const slots = await packSlotsLeft(params.subscriptionId, params.sessionsIncluded, tx);
+  const free = await packSlotsLeft(params.subscriptionId, params.sessionsIncluded, tx);
+  // Jamais plus que les séances à attribuer, ni plus que ce que le pack peut encore détenir.
+  const slots = Math.max(Math.min(free, params.limit ?? free), 0);
   if (slots === 0) return { sessions: [], fullBefore: 0, unassigned: 0 };
 
   const upcoming = await tx
@@ -271,13 +308,17 @@ export async function grantAttendancesIn(
       .onConflictDoNothing();
     return;
   }
-  await assignPackSessions(tx, {
+  // Seules les séances à attribuer (compteur enregistré) peuvent recevoir une date.
+  if (subscription.sessionsPending <= 0) return;
+  const assigned = await assignPackSessions(tx, {
     userId: subscription.userId,
     activityId: subscription.activityId,
     subscriptionId: subscription.id,
     sessionsIncluded: subscription.sessionsIncluded,
     ...options,
+    limit: subscription.sessionsPending,
   });
+  if (assigned > 0) await addPending(tx, subscription.id, -assigned);
 }
 
 /**
@@ -296,42 +337,17 @@ export async function grantAttendances(
 }
 
 /**
- * Remet au juste compte les packs d'une activité après un changement de ses séances ou de leurs inscrits.
+ * Attribue une date aux séances à attribuer des packs actifs d'une activité : les prochaines séances ouvertes
+ * (à plus de 48 h, non complètes), les plus anciens abonnements d'abord. Un pack sans séance à attribuer ne reçoit
+ * jamais rien, même s'il détient moins de séances que payé (écart d'origine inconnue : à l'administration de décider).
  * À appeler sous withPackLock, dans la même transaction que le changement.
- *  - `changedSessionId` (séance reprogrammée, date modifiée…) : ses abonnés qui détiennent alors plus de séances
- *    que payé rendent la plus lointaine (jamais une séance commencée ; la séance reprogrammée en dernier) ;
- *  - tout pack actif à qui il manque des séances reçoit les prochaines séances ouvertes (à plus de 48 h), les plus
- *    anciens abonnements d'abord. Un pack complet ne reçoit jamais rien.
- * Un écart ancien sur un pack que le changement ne concerne pas n'est jamais corrigé automatiquement : il est
- * signalé à l'administration (voir listOverfilledPacks).
  */
 export async function reconcileActivityPacks(
   tx: Executor,
   activityId: number,
-  options: { changedSessionId?: number; skipSessionId?: number; userId?: number } = {},
+  options: { skipSessionId?: number; userId?: number } = {},
 ): Promise<void> {
-  const { changedSessionId, skipSessionId, userId } = options;
-  if (changedSessionId) {
-    const holders = await tx
-      .select()
-      .from(subscriptions)
-      .where(
-        and(
-          // Tout pack qui y est inscrit, quel que soit son statut (même un abonnement annulé ne garde pas une séance de trop).
-          eq(subscriptions.kind, "membership"),
-          sql`exists (select 1 from attendances a where a.subscription_id = ${subscriptions.id} and a.session_id = ${changedSessionId})`,
-        ),
-      )
-      .orderBy(asc(subscriptions.createdAt), asc(subscriptions.id));
-    for (const pack of holders) {
-      await releaseExcess(tx, pack.id, pack.sessionsIncluded, changedSessionId);
-      // Pack terminé dont une séance ne compte plus (annulée avant d'avoir eu lieu) : il lui reste une séance payée.
-      if (pack.status === "expired" && pack.paymentStatus === "paid" && (await packSlotsLeft(pack.id, pack.sessionsIncluded, tx)) > 0) {
-        await tx.update(subscriptions).set({ status: "active" }).where(eq(subscriptions.id, pack.id));
-      }
-    }
-  }
-
+  const { skipSessionId, userId } = options;
   const packs = await tx
     .select()
     .from(subscriptions)
@@ -340,6 +356,7 @@ export async function reconcileActivityPacks(
         eq(subscriptions.activityId, activityId),
         eq(subscriptions.kind, "membership"),
         eq(subscriptions.status, "active"),
+        gt(subscriptions.sessionsPending, 0),
         userId ? eq(subscriptions.userId, userId) : undefined,
       ),
     )
@@ -347,10 +364,68 @@ export async function reconcileActivityPacks(
   for (const pack of packs) await grantAttendancesIn(tx, pack, { skipSessionId });
 }
 
+/** Packs (abonnements) inscrits à une séance, présence rattachée au pack. */
+async function packHolders(tx: Executor, sessionId: number) {
+  return tx
+    .select({ subscription: subscriptions, attendanceId: attendances.id })
+    .from(attendances)
+    .innerJoin(subscriptions, eq(subscriptions.id, attendances.subscriptionId))
+    .where(and(eq(attendances.sessionId, sessionId), eq(subscriptions.kind, "membership")))
+    .orderBy(asc(subscriptions.createdAt), asc(subscriptions.id));
+}
+
+/**
+ * Une séance détenue par ces packs ne compte plus (annulée, reportée, supprimée, ou client retiré) avant d'avoir eu
+ * lieu : chacun a une séance à attribuer de plus — seulement s'il passe réellement sous ses séances payées (une
+ * séance en trop retirée ne donne rien). Un pack terminé repart ; un abonnement annulé ne reçoit rien.
+ * À appeler APRÈS le changement (la séance n'est plus détenue).
+ */
+async function creditReplacement(tx: Executor, packs: Subscription[]): Promise<void> {
+  for (const listed of packs) {
+    const pack = (await tx.select().from(subscriptions).where(eq(subscriptions.id, listed.id)).limit(1))[0];
+    if (!pack || (pack.status !== "active" && pack.status !== "expired")) continue;
+    const held = (await heldSessions(tx, pack.id)).length;
+    if (held + pack.sessionsPending >= pack.sessionsIncluded) continue;
+    await addPending(tx, pack.id, 1);
+    if (pack.status === "expired") await tx.update(subscriptions).set({ status: "active" }).where(eq(subscriptions.id, pack.id));
+  }
+}
+
+/**
+ * Changement de formule (erreur d'achat corrigée par l'administration) : les séances à venir de l'ancienne activité
+ * sont libérées et redeviennent à attribuer, le pack prend la taille de la nouvelle formule, puis les séances de la
+ * nouvelle activité sont attribuées. Les séances déjà décomptées le restent. À appeler sous withPackLock (deux activités).
+ */
+export async function movePackToPlanIn(
+  tx: Executor,
+  subscriptionId: number,
+  fromPlanId: number,
+  target: { id: number; activityId: number; sessionsIncluded: number },
+): Promise<void> {
+  const pack = (await tx.select().from(subscriptions).where(and(eq(subscriptions.id, subscriptionId), eq(subscriptions.planId, fromPlanId))).limit(1))[0];
+  if (!pack) return;
+  const upcoming = (await heldSessions(tx, pack.id)).filter((row) => row.startsAt.getTime() > Date.now());
+  // Toutes les présences à venir (même sur une séance annulée) quittent l'ancienne activité.
+  await tx
+    .delete(attendances)
+    .where(and(eq(attendances.subscriptionId, pack.id), sql`${attendances.sessionId} in (select s.id from sessions s where s.starts_at > now())`));
+  const heldAfter = (await heldSessions(tx, pack.id)).length;
+  const pending = Math.max(
+    Math.min(pack.sessionsPending + upcoming.length + (target.sessionsIncluded - pack.sessionsIncluded), target.sessionsIncluded - heldAfter),
+    0,
+  );
+  const [updated] = await tx
+    .update(subscriptions)
+    .set({ planId: target.id, activityId: target.activityId, sessionsIncluded: target.sessionsIncluded, sessionsPending: pending })
+    .where(eq(subscriptions.id, pack.id))
+    .returning();
+  if (updated?.status === "active") await grantAttendancesIn(tx, updated);
+}
+
 /** Version autonome de reconcileActivityPacks (sa propre transaction verrouillée). */
 export async function fillMembershipSessions(
   activityId: number,
-  options: { changedSessionId?: number; skipSessionId?: number; userId?: number } = {},
+  options: { skipSessionId?: number; userId?: number } = {},
 ): Promise<void> {
   await withPackLock([activityId], (tx) => reconcileActivityPacks(tx, activityId, options));
 }
@@ -401,12 +476,34 @@ export async function changeSession(
   return withPackLock([activity.activityId], async (tx) => {
     const before = (await tx.select().from(sessions).where(eq(sessions.id, id)).limit(1))[0];
     if (!before) return { result: "notFound" } as const;
-    const stopping = before.status === "scheduled" && values.status !== undefined && values.status !== "scheduled";
+    const nextStatus = values.status ?? before.status;
+    const stopping = before.status === "scheduled" && nextStatus !== "scheduled";
+    const restarting = before.status !== "scheduled" && nextStatus === "scheduled";
     if (stopping && before.startsAt.getTime() <= Date.now() && (await hasPackHolders(tx, id))) {
       return { result: "startedWithPacks" } as const;
     }
+    const holders = await packHolders(tx, id);
     const [after] = await tx.update(sessions).set(values).where(eq(sessions.id, id)).returning();
-    await reconcileActivityPacks(tx, before.activityId, { changedSessionId: id });
+
+    // Annulée ou reportée : chacun de ses abonnés a une séance de remplacement à attribuer.
+    if (stopping) await creditReplacement(tx, holders.map((row) => row.subscription));
+
+    // Reprogrammée : ses abonnés la retrouvent. Le remplacement qui leur était dû est repris : s'il n'avait pas encore
+    // de date, il est simplement effacé ; sinon la séance de remplacement (la plus lointaine) est libérée.
+    if (restarting) {
+      for (const { subscription: pack, attendanceId } of holders) {
+        const current = (await tx.select().from(subscriptions).where(eq(subscriptions.id, pack.id)).limit(1))[0]!;
+        if (current.status === "cancelled" || current.status === "pending") {
+          // Abonnement annulé : il ne garde aucune séance à venir.
+          if (after!.startsAt.getTime() > Date.now()) await tx.delete(attendances).where(eq(attendances.id, attendanceId));
+          continue;
+        }
+        if (current.sessionsPending > 0) await addPending(tx, pack.id, -1);
+        await releaseExcess(tx, pack.id, pack.sessionsIncluded, id);
+      }
+    }
+
+    await reconcileActivityPacks(tx, before.activityId);
     return { result: "ok", before, after: after! } as const;
   });
 }
@@ -426,7 +523,11 @@ export async function deleteSessionWithPacks(id: number): Promise<DeleteSessionR
     if (session.status === "scheduled" && session.startsAt.getTime() <= Date.now() && (await hasPackHolders(tx, id))) {
       return "startedWithPacks";
     }
+    // Séance maintenue (à venir) : ses abonnés ont une séance de remplacement à attribuer. Séance déjà annulée ou
+    // reportée : leur remplacement a déjà été compté à l'annulation.
+    const holders = session.status === "scheduled" ? (await packHolders(tx, id)).map((row) => row.subscription) : [];
     await tx.delete(sessions).where(eq(sessions.id, id));
+    await creditReplacement(tx, holders);
     await reconcileActivityPacks(tx, session.activityId);
     return "ok";
   });
@@ -447,7 +548,7 @@ export async function removeParticipant(attendanceId: number, sessionId: number)
   return withPackLock([row.activityId], async (tx) => {
     const current = (
       await tx
-        .select({ attendance: attendances, session: sessions, kind: subscriptions.kind })
+        .select({ attendance: attendances, session: sessions, subscription: subscriptions })
         .from(attendances)
         .innerJoin(sessions, eq(sessions.id, attendances.sessionId))
         .leftJoin(subscriptions, eq(subscriptions.id, attendances.subscriptionId))
@@ -455,11 +556,13 @@ export async function removeParticipant(attendanceId: number, sessionId: number)
         .limit(1)
     )[0];
     if (!current) return "notFound";
-    const fromPack = current.kind === "membership";
+    const fromPack = current.subscription?.kind === "membership";
     if (fromPack && current.session.status === "scheduled" && current.session.startsAt.getTime() <= Date.now()) {
       return "consumed";
     }
     await tx.delete(attendances).where(eq(attendances.id, attendanceId));
+    // Séance à venir de son pack : le client a une séance à attribuer de plus (une autre que celle-ci).
+    if (fromPack && current.session.status === "scheduled") await creditReplacement(tx, [current.subscription!]);
     if (fromPack) {
       await reconcileActivityPacks(tx, current.session.activityId, { skipSessionId: sessionId, userId: current.attendance.userId });
     }
@@ -531,9 +634,15 @@ export async function addParticipant(params: {
     }
 
     // Séance annulée ou reportée : elle ne compte pas, le client y est rattaché à son pack sans rien changer.
+    if (session.status !== "scheduled") {
+      await tx.insert(attendances).values({ ...base, subscriptionId: packs[0]!.id });
+      return { result: "pack" as const };
+    }
+    // Pack qui a une séance à attribuer : elle reçoit cette date.
     for (const pack of packs) {
-      if (session.status !== "scheduled" || (await packSlotsLeft(pack.id, pack.sessionsIncluded, tx)) > 0) {
+      if (pack.sessionsPending > 0 && (await packSlotsLeft(pack.id, pack.sessionsIncluded, tx)) > 0) {
         await tx.insert(attendances).values({ ...base, subscriptionId: pack.id });
+        await addPending(tx, pack.id, -1);
         return { result: "pack" as const };
       }
     }
@@ -621,4 +730,49 @@ export async function listOverfilledPacks(): Promise<OverfilledPack[]> {
       .filter((item) => item.subscriptionId === row.subscription_id)
       .map((item) => ({ sessionId: item.sessionId, startsAt: item.startsAt })),
   }));
+}
+
+export type PendingPack = {
+  subscriptionId: number;
+  userId: number;
+  firstName: string;
+  lastName: string;
+  activityName: string;
+  sessionsIncluded: number;
+  sessionsPending: number;
+};
+
+/** Abonnements actifs qui ont des séances payées sans date : elles iront aux prochaines séances programmées. */
+export async function listPendingPacks(): Promise<PendingPack[]> {
+  const rows = await db.execute<{
+    subscription_id: number;
+    user_id: number;
+    first_name: string;
+    last_name: string;
+    activity_name: string;
+    sessions_included: number;
+    sessions_pending: number;
+  }>(sql`
+    select sub.id as subscription_id, u.id as user_id, u.first_name, u.last_name, act.name as activity_name,
+           sub.sessions_included, sub.sessions_pending
+    from subscriptions sub
+    join users u on u.id = sub.user_id
+    join activities act on act.id = sub.activity_id
+    where sub.kind = 'membership' and sub.status = 'active' and sub.sessions_pending > 0
+    order by act.name, u.last_name, sub.id
+  `);
+  return rows.rows.map((row) => ({
+    subscriptionId: row.subscription_id,
+    userId: row.user_id,
+    firstName: row.first_name,
+    lastName: row.last_name,
+    activityName: row.activity_name,
+    sessionsIncluded: row.sessions_included,
+    sessionsPending: row.sessions_pending,
+  }));
+}
+
+/** L'administration décide qu'un pack n'a plus de séance à attribuer (crédit qui n'est pas dû). */
+export async function clearPackPending(subscriptionId: number): Promise<void> {
+  await db.update(subscriptions).set({ sessionsPending: 0 }).where(eq(subscriptions.id, subscriptionId));
 }

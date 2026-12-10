@@ -368,7 +368,7 @@ scenario("Séance offerte (+1) et changement de formule", async () => {
   const s = [];
   for (let i = 0; i < 8; i++) s.push(await session(3 + 7 * i));
   const p = await buyPack(await user());
-  await db.update(subscriptions).set({ sessionsIncluded: 5 }).where(eq(subscriptions.id, p));
+  await db.update(subscriptions).set({ sessionsIncluded: 5, sessionsPending: 1 }).where(eq(subscriptions.id, p));
   await grantAttendances((await db.select().from(subscriptions).where(eq(subscriptions.id, p)))[0]!);
   expect("+1 séance", (await held(p)).length, 5);
   await invariant("+1");
@@ -451,7 +451,40 @@ scenario("Concurrence : activations, créations et annulations simultanées", as
   for (const id of subs) expect(`pack ${id}`, (await held(id)).length, 4);
 });
 
-scenario("Fuzz : 400 opérations aléatoires, compte vérifié après chacune", async () => {
+scenario("Client non concerné : une séance perdue autrement ne lui est jamais redonnée à l'ajout d'une séance", async () => {
+  await setup();
+  const s = [];
+  for (let i = 0; i < 4; i++) s.push(await session(3 + 7 * i));
+  const a = await buyPack(await user()); // 4 séances, rien à attribuer
+  const b = await buyPack(await user(), 6); // 4 séances, 2 à attribuer
+  // Séance perdue pour une raison inconnue (ancienne erreur, modification en base) : crédit caché dans l'ancien calcul.
+  await db.execute(sql`delete from attendances where subscription_id = ${a} and session_id = ${s[3]!}`);
+  const n1 = (await createSessionWithPacks({ activityId, startsAt: at(40), status: "scheduled" })).id;
+  const n2 = (await createSessionWithPacks({ activityId, startsAt: at(47), status: "scheduled" })).id;
+  const n3 = (await createSessionWithPacks({ activityId, startsAt: at(54), status: "scheduled" })).id;
+  expect("le client non concerné ne reçoit rien", await held(a), [s[0], s[1], s[2]]);
+  expect("le client à qui il reste des séances payées les reçoit, pas plus", await held(b), [...s, n1, n2]);
+  expect("la troisième nouvelle séance ne va à personne", (await db.select().from(attendances).where(eq(attendances.sessionId, n3))).length, 0);
+  await invariant("client non concerné");
+});
+
+scenario("Pack de 12 avec 4 séances programmées : chaque nouvelle séance lui revient, jamais aux packs complets", async () => {
+  await setup();
+  const s = [];
+  for (let i = 0; i < 4; i++) s.push(await session(3 + 7 * i));
+  const p12 = await buyPack(await user(), 12);
+  const p4 = await buyPack(await user(), 4);
+  expect("pack 12 : 4 séances", (await held(p12)).length, 4);
+  for (let i = 0; i < 10; i++) await createSessionWithPacks({ activityId, startsAt: at(31 + 7 * i), status: "scheduled" });
+  expect("pack 12 : 12 séances", (await held(p12)).length, 12);
+  expect("pack 4 : toujours 4", (await held(p4)).length, 4);
+  await changeSession(s[1]!, { status: "cancelled" });
+  expect("annulation : pack 12 toujours 12", (await held(p12)).length, 12);
+  expect("annulation : pack 4 toujours 4", (await held(p4)).length, 4);
+  await invariant("pack 12");
+});
+
+scenario("Fuzz : 600 opérations aléatoires — aucun pack ne gagne de séance sans raison", async () => {
   await setup(6);
   let seed = 12345;
   const rand = (n: number) => {
@@ -462,7 +495,19 @@ scenario("Fuzz : 400 opérations aléatoires, compte vérifié après chacune", 
   const clients = [];
   for (let i = 0; i < 8; i++) clients.push(await user());
   let manualAllowed = 0;
-  for (let step = 0; step < 400; step++) {
+  /** Séances détenues + séances à attribuer, par pack : ne doit jamais augmenter (sauf achat ou + 1 séance sur CE pack). */
+  const credit = async () =>
+    new Map(
+      (
+        await db.execute<{ id: number; total: number; inc: number }>(sql`
+          select sub.id, sub.sessions_included inc, sub.sessions_pending + (select count(*) from attendances a join sessions s
+            on s.id = a.session_id where a.subscription_id = sub.id and s.status = 'scheduled')::int total
+          from subscriptions sub where sub.kind = 'membership' and sub.status <> 'cancelled'`)
+      ).rows.map((row) => [row.id, row]),
+    );
+  let previous = await credit();
+  for (let step = 0; step < 600; step++) {
+    let extended = 0;
     const all = await db.select().from(sessions).where(eq(sessions.activityId, activityId));
     const pick = all[rand(all.length)];
     const op = rand(11);
@@ -491,7 +536,12 @@ scenario("Fuzz : 400 opérations aléatoires, compte vérifié après chacune", 
         const p = packs[rand(Math.max(packs.length, 1))];
         if (p) {
           await withPackLock([activityId], async (tx) => {
-            const [u] = await tx.update(subscriptions).set({ sessionsIncluded: p.sessionsIncluded + 1 }).where(eq(subscriptions.id, p.id)).returning();
+            const [u] = await tx
+              .update(subscriptions)
+              .set({ sessionsIncluded: p.sessionsIncluded + 1, sessionsPending: p.sessionsPending + 1 })
+              .where(eq(subscriptions.id, p.id))
+              .returning();
+            extended = p.id;
             await grantAttendancesIn(tx, u!);
           });
         }
@@ -504,6 +554,15 @@ scenario("Fuzz : 400 opérations aléatoires, compte vérifié après chacune", 
     const manual = await db.execute<{ n: number }>(sql`select count(*)::int n from attendances where subscription_id is null`);
     manualAllowed = Math.min(manualAllowed, manual.rows[0]!.n);
     await invariant(`fuzz étape ${step} (op ${op})`, manualAllowed);
+    const now = await credit();
+    for (const [id, row] of now) {
+      const before = previous.get(id);
+      if (row.total > row.inc) expect(`fuzz étape ${step} : pack ${id} détenues + à attribuer ≤ payées`, row.total, row.inc);
+      if (before && id !== extended && row.total > before.total) {
+        expect(`fuzz étape ${step} (op ${op}) : le crédit du pack ${id} n'augmente pas`, row.total, before.total);
+      }
+    }
+    previous = now;
     if (failures > 20) break;
   }
   const overfilled = await listOverfilledPacks();

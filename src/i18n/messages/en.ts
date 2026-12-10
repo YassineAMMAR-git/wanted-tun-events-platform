@@ -962,6 +962,10 @@ const en: Messages = {
       outsidePackHint: "Without this box, a client with a membership for this activity is registered on their pack: if the pack is full, they change date (their furthest upcoming session is released). They never get more sessions than they paid for.",
     },
     plans: {
+      pendingPacksTitle: "{count, plural, one {# membership has} other {# memberships have}} paid sessions without a date",
+      pendingPacksText: "These sessions will automatically go to the activity’s next scheduled sessions (not enough sessions scheduled at purchase, or a session was cancelled). These are the ONLY clients who get a session when you add one. If a session is not owed, click “Do not assign”.",
+      pendingPacksCount: "membership #{id}: {pending} session(s) to assign out of {included}",
+      pendingPacksClear: "Do not assign",
       overfilledTitle: "⚠️ {count, plural, one {# pack has} other {# packs have}} more sessions than paid for",
       overfilledText: "Discrepancies from before the pack protection: they are never corrected automatically. Open the extra session (usually the furthest one) and remove the client from it: they will not be re-registered elsewhere, as their pack is already full.",
       overfilledCount: "membership #{id}: {held} sessions for {included} paid",
@@ -1301,6 +1305,7 @@ const en: Messages = {
       attendanceUpdated: "Status updated.",
       participantAdded: "Participant added.",
       participantRemoved: "Participant removed.",
+      packPendingCleared: "This membership’s sessions to assign were cancelled: it will no longer get sessions automatically.",
       sessionNotFound: "Session not found.",
       sessionStatusPast: "This session has already started and members are registered: it counts towards their pack and can no longer be cancelled or postponed (that would give them a free session). If it really did not take place, give the session back to the members concerned with “+ 1 session” on their profile.",
       participantRemovePast: "This session has already taken place and counts towards this client’s pack: they cannot be removed from it (that would give them a free session). If they did not come, mark them absent.",

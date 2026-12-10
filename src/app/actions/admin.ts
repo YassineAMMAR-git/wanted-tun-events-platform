@@ -33,10 +33,13 @@ import { activateSubscription, defaultManualPriceCents, membershipEndsAt } from 
 import {
   addParticipant,
   changeSession,
+  clearPackPending,
   createSessionWithPacks,
   deleteSessionWithPacks,
   grantAttendancesIn,
   isPackGuardError,
+  movePackToPlanIn,
+  packOpeningValues,
   removeParticipant,
   withPackLock,
 } from "@/lib/packs";
@@ -874,21 +877,25 @@ export async function setSubscriptionStatusAction(formData: FormData): Promise<v
   } else if (action === "cancel") {
     await db
       .update(subscriptions)
-      .set({ status: "cancelled", paymentStatus: "cancelled" })
+      .set({ status: "cancelled", paymentStatus: "cancelled", sessionsPending: 0 })
       .where(eq(subscriptions.id, id));
     await cancelOpenPaymentLinks(id);
     // Commande annulée : ses séances à venir sont libérées (elles ne sont plus à elle).
     await releaseUpcomingAttendances(id);
   } else if (action === "markPaid") {
     const before = (
-      await db.select({ paymentStatus: subscriptions.paymentStatus }).from(subscriptions).where(eq(subscriptions.id, id)).limit(1)
+      await db
+        .select({ paymentStatus: subscriptions.paymentStatus, status: subscriptions.status })
+        .from(subscriptions)
+        .where(eq(subscriptions.id, id))
+        .limit(1)
     )[0];
     // Paiement validé à la main = achat : comme en ligne, une séance à moins de 48 h peut faire partie du pack.
     // Pas pour une commande déjà payée (ce serait un complément de pack, jamais pris à la dernière minute).
     await withSubscriptionLock(id, async (tx) => {
       const [updated] = await tx
         .update(subscriptions)
-        .set({ paymentStatus: "paid", status: "active" })
+        .set({ paymentStatus: "paid", status: "active", ...packOpeningValues(before?.status ?? "active") })
         .where(and(eq(subscriptions.id, id), eq(subscriptions.userId, userId)))
         .returning();
       if (updated) await grantAttendancesIn(tx, updated, { lastMinute: before?.paymentStatus !== "paid" });
@@ -898,7 +905,11 @@ export async function setSubscriptionStatusAction(formData: FormData): Promise<v
     await withSubscriptionLock(id, async (tx) => {
       const [updated] = await tx
         .update(subscriptions)
-        .set({ sessionsIncluded: sql`${subscriptions.sessionsIncluded} + 1`, status: "active" })
+        .set({
+          sessionsIncluded: sql`${subscriptions.sessionsIncluded} + 1`,
+          sessionsPending: sql`${subscriptions.sessionsPending} + 1`,
+          status: "active",
+        })
         .where(and(eq(subscriptions.id, id), eq(subscriptions.kind, "membership")))
         .returning();
       if (updated) await grantAttendancesIn(tx, updated);
@@ -915,6 +926,14 @@ export async function setSubscriptionStatusAction(formData: FormData): Promise<v
 async function withSubscriptionLock(id: number, work: Parameters<typeof withPackLock<void>>[1]): Promise<void> {
   const row = (await db.select({ activityId: subscriptions.activityId }).from(subscriptions).where(eq(subscriptions.id, id)).limit(1))[0];
   if (row) await withPackLock([row.activityId], work);
+}
+
+/** « Ne pas attribuer » : le pack n'a plus de séance à attribuer (l'administration juge ce crédit non dû). */
+export async function clearPackPendingAction(formData: FormData): Promise<void> {
+  await requireAdmin();
+  await clearPackPending(num(formData, "id"));
+  revalidatePath("/admin/abonnements");
+  redirect(withMessage("/admin/abonnements#packs-en-attente", "ok", "packPendingCleared"));
 }
 
 /* ------------------------- abonnés d'une formule ------------------------- */
@@ -1017,7 +1036,7 @@ export async function removePlanSubscriberAction(formData: FormData): Promise<vo
   const keepPaid = row.paymentStatus === "paid" && row.paymentReference !== ADMIN_PAYMENT_REFERENCE;
   await db
     .update(subscriptions)
-    .set({ status: "cancelled", paymentStatus: keepPaid ? "paid" : "cancelled" })
+    .set({ status: "cancelled", paymentStatus: keepPaid ? "paid" : "cancelled", sessionsPending: 0 })
     .where(eq(subscriptions.id, id));
   await cancelOpenPaymentLinks(id);
   await releaseUpcomingAttendances(id);
@@ -1064,21 +1083,9 @@ export async function changeSubscriptionPlanAction(formData: FormData): Promise<
   }
 
   // Le pack prend la taille de la nouvelle formule ; les séances déjà décomptées le restent.
-  await withPackLock([current.plan.activityId, target.activityId], async (tx) => {
-    const [updated] = await tx
-      .update(subscriptions)
-      .set({
-        planId: target.id,
-        activityId: target.activityId,
-        sessionsIncluded: target.sessionsIncluded,
-      })
-      .where(and(eq(subscriptions.id, id), eq(subscriptions.planId, current.plan.id)))
-      .returning();
-    if (!updated) return;
-    // Les séances à venir de l'ancienne activité sont libérées, puis celles de la nouvelle attribuées.
-    await releaseUpcomingAttendances(id, tx);
-    if (updated.status === "active") await grantAttendancesIn(tx, updated);
-  });
+  await withPackLock([current.plan.activityId, target.activityId], (tx) =>
+    movePackToPlanIn(tx, current.subscription.id, current.plan.id, target),
+  );
 
   revalidatePath("/admin/abonnements");
   redirect(withMessage(back, "ok", "planChanged"));

@@ -967,6 +967,10 @@ const fr = {
       outsidePackHint: "Sans cette case, un client abonné à cette activité est inscrit sur son pack : si son pack est complet, il change de date (sa séance à venir la plus lointaine est libérée). Il ne reçoit jamais une séance de plus que ce qu’il a payé.",
     },
     plans: {
+      pendingPacksTitle: "{count, plural, one {# abonnement a} other {# abonnements ont}} des séances payées sans date",
+      pendingPacksText: "Ces séances iront automatiquement aux prochaines séances programmées de l’activité (pas assez de séances programmées à l’achat, ou séance annulée). Ce sont les SEULS clients qui reçoivent une séance quand vous en ajoutez une. Si une séance n’est pas due, cliquez « Ne pas attribuer ».",
+      pendingPacksCount: "abonnement n°{id} : {pending} séance(s) à attribuer sur {included}",
+      pendingPacksClear: "Ne pas attribuer",
       overfilledTitle: "⚠️ {count, plural, one {# pack a} other {# packs ont}} plus de séances que payé",
       overfilledText: "Écarts antérieurs à la protection des packs : ils ne sont jamais corrigés automatiquement. Ouvrez la séance en trop (en général la plus lointaine) et retirez-en le client : il ne sera pas réinscrit ailleurs, car son pack est déjà complet.",
       overfilledCount: "abonnement n°{id} : {held} séances pour {included} payées",
@@ -1308,6 +1312,7 @@ const fr = {
       attendanceUpdated: "Statut mis à jour.",
       participantAdded: "Participant ajouté.",
       participantRemoved: "Participant retiré.",
+      packPendingCleared: "Les séances à attribuer de cet abonnement sont annulées : il ne recevra plus de séance automatiquement.",
       sessionNotFound: "Séance introuvable.",
       sessionStatusPast: "Cette séance a déjà commencé et des abonnés y sont inscrits : elle est décomptée de leur pack et ne peut plus être annulée ni reportée (cela leur offrirait une séance). Si elle n’a réellement pas eu lieu, rendez la séance aux abonnés concernés avec « + 1 séance » sur leur fiche.",
       participantRemovePast: "Cette séance a déjà eu lieu et elle est décomptée du pack de ce client : il ne peut pas en être retiré (cela lui offrirait une séance). S’il n’est pas venu, marquez-le absent.",

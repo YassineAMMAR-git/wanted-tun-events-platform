@@ -8,6 +8,26 @@ import { installPackGuard } from "@/lib/pack-guard";
  * le code peut être déployé sans lancer « drizzle-kit push » à la main. Chaque étape est sans effet si elle est déjà faite.
  */
 export async function runSchemaUpgrades(): Promise<void> {
+  // Séances à attribuer, enregistrées par pack (voir src/lib/packs.ts). À l'ajout de la colonne, une seule fois :
+  // les abonnements actifs et payés reprennent leurs séances payées sans date (payées − détenues), pour que les
+  // clients qui attendent une date ne perdent rien. Ces packs sont listés dans Administration → Abonnements.
+  const pendingColumn = await db.execute(sql`
+    select 1 from information_schema.columns where table_name = 'subscriptions' and column_name = 'sessions_pending'
+  `);
+  if (pendingColumn.rows.length === 0) {
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`alter table subscriptions add column if not exists sessions_pending integer not null default 0`);
+      await tx.execute(sql`
+        update subscriptions sub
+        set sessions_pending = greatest(sub.sessions_included - (
+          select count(*) from attendances a join sessions s on s.id = a.session_id
+          where a.subscription_id = sub.id and s.status = 'scheduled'
+        ), 0)
+        where sub.kind = 'membership' and sub.status = 'active' and sub.payment_status = 'paid'
+      `);
+    });
+  }
+
   // Garde-fou des packs : la base refuse toute opération qui donnerait à un client plus de séances que payé.
   await installPackGuard();
 

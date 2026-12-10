@@ -357,6 +357,13 @@ export const subscriptions = pgTable(
     endsAt: timestamp("ends_at", { withTimezone: true }).notNull(),
     sessionsIncluded: integer("sessions_included").notNull().default(1),
     sessionsUsed: integer("sessions_used").notNull().default(0),
+    /**
+     * Abonnement : séances payées qui n'ont pas encore de date (pas assez de séances programmées, séance annulée…).
+     * Elles sont attribuées aux prochaines séances programmées. C'est le SEUL crédit qu'un pack peut recevoir
+     * automatiquement : il n'augmente qu'à l'achat, à l'annulation/report/suppression d'une de ses séances, au retrait
+     * du client d'une de ses séances à venir et avec « + 1 séance » (voir src/lib/packs.ts).
+     */
+    sessionsPending: integer("sessions_pending").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [

@@ -15,6 +15,7 @@ import {
 import {
   addPlanSubscriberAction,
   changeSubscriptionPlanAction,
+  clearPackPendingAction,
   createPlanAction,
   deletePlanAction,
   removePlanSubscriberAction,
@@ -25,7 +26,7 @@ import {
 import { SUBSCRIPTION_STATUS, formatDateTime, formatPrice, toSubscriptionStatus } from "@/lib/format";
 import { loadPromotions, promoPlanOptions } from "@/lib/promotions";
 import { PACK_SESSIONS_USED } from "@/lib/subscriptions";
-import { listOverfilledPacks } from "@/lib/packs";
+import { listOverfilledPacks, listPendingPacks } from "@/lib/packs";
 import { localize } from "@/lib/i18n/content";
 import { Card, SectionTitle, Stat } from "@/components/ui";
 import { Flash } from "@/components/flash";
@@ -157,7 +158,7 @@ export default async function AdminPlansPage({
   );
 
   // Packs qui détiennent plus de séances que payé (écarts anciens : jamais corrigés automatiquement).
-  const overfilled = await listOverfilledPacks();
+  const [overfilled, pendingPacks] = await Promise.all([listOverfilledPacks(), listPendingPacks()]);
 
   return (
     <div className="space-y-6">
@@ -192,6 +193,40 @@ export default async function AdminPlansPage({
               </li>
             ))}
           </ul>
+        </section>
+      ) : null}
+
+      {pendingPacks.length > 0 ? (
+        <section id="packs-en-attente" className="card scroll-mt-20 border-amber-200 p-5">
+          <h2 className="text-base font-bold text-gold-dark">{t("pendingPacksTitle", { count: pendingPacks.length })}</h2>
+          <p className="mt-1 text-sm text-zinc-600">{t("pendingPacksText")}</p>
+          <div className="scroll-x mt-4">
+            <table className="data">
+              <tbody>
+                {pendingPacks.map((pack) => (
+                  <tr key={pack.subscriptionId}>
+                    <td>
+                      <Link href={`/admin/clients/${pack.userId}`} className="font-semibold text-zinc-900 hover:text-gold-dark">
+                        {pack.firstName} {pack.lastName}
+                      </Link>
+                    </td>
+                    <td className="text-zinc-600">{pack.activityName}</td>
+                    <td className="text-zinc-600">
+                      {t("pendingPacksCount", { id: pack.subscriptionId, pending: pack.sessionsPending, included: pack.sessionsIncluded })}
+                    </td>
+                    <td>
+                      <form action={clearPackPendingAction}>
+                        <input type="hidden" name="id" value={pack.subscriptionId} />
+                        <button className="btn btn-ghost btn-sm" type="submit">
+                          {t("pendingPacksClear")}
+                        </button>
+                      </form>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </section>
       ) : null}
 

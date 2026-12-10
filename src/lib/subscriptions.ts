@@ -12,7 +12,7 @@ import {
 } from "@/db/schema";
 import { CONFIRMATION_CLOSE_HOURS, LAST_MINUTE_CHANNEL, isConfirmationClosed, isLastMinute } from "@/lib/attendance";
 import { requiresConfirmation } from "@/lib/attendance-confirmation";
-import { PACK_SESSIONS_USED, grantAttendancesIn, withPackLock } from "@/lib/packs";
+import { PACK_SESSIONS_USED, grantAttendancesIn, packOpeningValues, withPackLock } from "@/lib/packs";
 import { appUrl, logAndSend } from "@/lib/mailer";
 import { formatDateTime } from "@/lib/format";
 import { localize } from "@/lib/i18n/content";
@@ -133,9 +133,11 @@ export async function activateSubscription(subscriptionId: number): Promise<void
   // Activation et attribution des séances dans la même transaction verrouillée : deux confirmations simultanées
   // (webhook, retour du client, administration) ne peuvent pas attribuer deux fois les mêmes places.
   const subscription = await withPackLock([existing.activityId], async (tx) => {
+    const previous = (await tx.select({ status: subscriptions.status }).from(subscriptions).where(eq(subscriptions.id, subscriptionId)).limit(1))[0];
     const [updated] = await tx
       .update(subscriptions)
-      .set({ status: "active", paymentStatus: "paid" })
+      // Première activation : les séances payées deviennent « à attribuer ». Déjà actif : rien n'est recréé.
+      .set({ status: "active", paymentStatus: "paid", ...packOpeningValues(previous?.status ?? "active") })
       .where(eq(subscriptions.id, subscriptionId))
       .returning();
     // Achat : une séance à moins de 48 h peut faire partie du pack (inscription de dernière minute).
