@@ -769,6 +769,16 @@ const en: Messages = {
       imageHint: "Photo shown behind the page header and on the event card. Landscape format recommended.",
       create: "Create activity",
     },
+    externalTicket: {
+      toggle: "External ticketing",
+      toggleHint: "Tick if booking and payment take place on another site: the booking button will send the client there and nothing is sold on our site.",
+      priceDisabled: "External ticketing: the price is not used, the price description is shown instead.",
+      url: "External ticketing link *",
+      urlHint: "Address of the booking page on the partner site.",
+      priceText: "Price description",
+      priceTextPlaceholder: "From €30",
+      priceTextHint: "Shown instead of the price on the activity’s listing (e.g. “From €30”, “€25 to €60 depending on the seat”).",
+    },
     activityDetail: {
       duplicateSession: "Duplicate this session",
       duplicateLast: "Duplicate the last session created",
@@ -1267,6 +1277,7 @@ const en: Messages = {
       subCancelled: "cancelled",
     },
     flash: {
+      ticketUrlRequired: "External ticketing is ticked: paste the ticketing link.",
       ticketUrlInvalid: "The ticketing link is not a valid address (e.g. https://www.ticketing.com/my-event).",
       slideTitleRequired: "The slide title is required.",
       slideImageInvalid: "Add a photo to the slide.",

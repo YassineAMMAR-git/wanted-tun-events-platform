@@ -14,6 +14,8 @@ type FieldConfig = {
   maxLength?: number;
   placeholder?: string;
   className?: string;
+  /** Champ désactivé dans toutes les langues (non envoyé avec le formulaire). */
+  disabled?: boolean;
 };
 
 type Props = {
@@ -39,7 +41,7 @@ export function TranslationFields({ fields, values = {}, translations, gridClass
 
   const isMissing = (locale: Locale) =>
     locale !== "fr" &&
-    fields.some((field) => (values[field.name] ?? "").trim() !== "" && !translations?.[locale]?.[field.name]?.trim());
+    fields.some((field) => !field.disabled && (values[field.name] ?? "").trim() !== "" && !translations?.[locale]?.[field.name]?.trim());
 
   return (
     <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3">
@@ -86,7 +88,8 @@ export function TranslationFields({ fields, values = {}, translations, gridClass
                 defaultValue,
                 maxLength: field.maxLength,
                 placeholder: locale === "fr" ? field.placeholder : (values[field.name] ?? field.placeholder) || undefined,
-                required: locale === "fr" && field.required,
+                required: locale === "fr" && field.required && !field.disabled,
+                disabled: field.disabled,
                 // Champ français obligatoire vide alors qu'un autre onglet est ouvert : on revient au français.
                 onInvalid: locale === "fr" ? () => setActive("fr") : undefined,
               };

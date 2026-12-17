@@ -12,6 +12,7 @@ import { Flash } from "@/components/flash";
 import { TranslationFields } from "@/components/translation-fields";
 import { ImageUploadField } from "@/components/image-upload-field";
 import { TicketPriceFields } from "@/components/ticket-price-fields";
+import { ExternalTicketFields } from "@/components/external-ticket-fields";
 
 export const dynamic = "force-dynamic";
 
@@ -151,7 +152,9 @@ export default async function AdminActivitiesPage({
                     <span className="block text-xs">{activity.city}</span>
                   </td>
                   <td className="text-zinc-600">{activity.scheduleText}</td>
-                  <td className="whitespace-nowrap">{formatPrice(activity.priceCents, locale)}</td>
+                  <td className="whitespace-nowrap">
+                    {activity.ticketUrl && activity.priceText ? activity.priceText : formatPrice(activity.priceCents, locale)}
+                  </td>
                   <td className="text-zinc-800">{row.sessionsCount}</td>
                   <td className="text-zinc-800">{row.plansCount}</td>
                   <td>
@@ -240,11 +243,8 @@ export default async function AdminActivitiesPage({
               </label>
               <input id="durationMinutes" name="durationHours" type="number" min={0.25} step="any" defaultValue={1.5} className="input" />
             </div>
-            <div>
-              <label className="label" htmlFor="price">
-                {t("price")}
-              </label>
-              <input id="price" name="price" type="number" step="0.01" min={0} defaultValue={0} className="input" />
+            <div className="sm:col-span-2">
+              <ExternalTicketFields priceLabel={t("price")} />
             </div>
             <div className="sm:col-span-2">
               <TicketPriceFields />
@@ -269,13 +269,6 @@ export default async function AdminActivitiesPage({
                 {t("confirmAttendanceLabel")}
               </label>
               <p className="mt-1 text-xs text-zinc-500">{t("confirmAttendanceHint")}</p>
-            </div>
-            <div className="sm:col-span-2">
-              <label className="label" htmlFor="ticketUrl">
-                {t("ticketUrl")}
-              </label>
-              <input id="ticketUrl" name="ticketUrl" type="url" maxLength={500} placeholder="https://…" className="input" dir="ltr" />
-              <p className="mt-1 text-xs text-zinc-500">{t("ticketUrlHint")}</p>
             </div>
             <div className="sm:col-span-2">
               <ImageUploadField name="imageUrl" label={t("image")} hint={t("imageHint")} />

@@ -314,6 +314,9 @@ export async function deleteSlideAction(formData: FormData): Promise<void> {
 /* ------------------------------ activités ------------------------------- */
 
 function activityValues(formData: FormData) {
+  // Billetterie externe cochée : lien et description du prix enregistrés ; le prix (champ désactivé, non envoyé)
+  // reste celui déjà enregistré. Décochée : plus de lien ni de description.
+  const external = bool(formData, "externalTicket");
   return {
     categoryId: num(formData, "categoryId"),
     kind: toActivityKind(str(formData, "kind")),
@@ -324,11 +327,12 @@ function activityValues(formData: FormData) {
     city: str(formData, "city") || null,
     scheduleText: str(formData, "scheduleText") || null,
     durationMinutes: durationMinutes(formData),
-    priceCents: Math.round(num(formData, "price") * 100),
+    ...(external ? {} : { priceCents: Math.round(num(formData, "price") * 100) }),
     capacity: Math.round(num(formData, "capacity")) || 30,
     // Photo envoyée (/media/…) ou ancienne adresse http(s) ; toute autre valeur est ignorée.
     imageUrl: safeLink(str(formData, "imageUrl")),
-    ticketUrl: externalLink(str(formData, "ticketUrl")),
+    ticketUrl: external ? externalLink(str(formData, "ticketUrl")) : null,
+    priceText: external ? str(formData, "priceText").slice(0, 160) || null : null,
     // Case décochée : les inscrits sont marqués présents d'office, sans bouton de confirmation.
     confirmAttendance: bool(formData, "confirmAttendance"),
     translations: readTranslations(formData, ACTIVITY_TRANSLATABLE),
@@ -342,9 +346,14 @@ function externalLink(value: string): string | null {
   return link && !link.startsWith("/") ? link : null;
 }
 
-/** Un lien de billetterie saisi mais inutilisable est refusé plutôt qu'ignoré en silence. */
-const ticketUrlRejected = (formData: FormData, values: { ticketUrl: string | null }) =>
-  Boolean(str(formData, "ticketUrl")) && !values.ticketUrl;
+/**
+ * Billetterie externe cochée sans lien utilisable : refusée plutôt qu'ignorée en silence.
+ * Renvoie la clé du message d'erreur, ou null si tout va bien.
+ */
+function ticketUrlError(formData: FormData, values: { ticketUrl: string | null }): string | null {
+  if (!bool(formData, "externalTicket") || values.ticketUrl) return null;
+  return str(formData, "ticketUrl") ? "ticketUrlInvalid" : "ticketUrlRequired";
+}
 
 /**
  * Tarifs saisis dans le formulaire de l'activité (lignes tierId / tierName / tierPrice, dans l'ordre affiché).
@@ -393,7 +402,8 @@ export async function createActivityAction(formData: FormData): Promise<void> {
   await requireAdmin();
   const values = activityValues(formData);
   if (!values.name) redirect(withMessage("/admin/activites", "erreur", "activityNameRequired"));
-  if (ticketUrlRejected(formData, values)) redirect(withMessage("/admin/activites", "erreur", "ticketUrlInvalid"));
+  const ticketError = ticketUrlError(formData, values);
+  if (ticketError) redirect(withMessage("/admin/activites", "erreur", ticketError));
   // Date facultative : pour un événement ponctuel, elle crée directement la date mise en vente.
   const rawDate = str(formData, "startsAt");
   const startsAt = rawDate ? parseParisDateTime(rawDate) : null;
@@ -423,7 +433,8 @@ export async function updateActivityAction(formData: FormData): Promise<void> {
   const id = num(formData, "id");
   const values = activityValues(formData);
   if (!values.name) redirect(withMessage(`/admin/activites/${id}`, "erreur", "activityNameRequired"));
-  if (ticketUrlRejected(formData, values)) redirect(withMessage(`/admin/activites/${id}`, "erreur", "ticketUrlInvalid"));
+  const ticketError = ticketUrlError(formData, values);
+  if (ticketError) redirect(withMessage(`/admin/activites/${id}`, "erreur", ticketError));
   await db
     .update(activities)
     .set({ ...values, status: str(formData, "status") === "hidden" ? "hidden" : "active" })

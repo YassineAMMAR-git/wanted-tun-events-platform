@@ -20,7 +20,7 @@ import type { Locale, TranslatedLocale } from "@/i18n/config";
 export type ContentTranslations<Field extends string> = Partial<Record<TranslatedLocale, Partial<Record<Field, string>>>>;
 
 export const CATEGORY_TRANSLATABLE = ["name", "description"] as const;
-export const ACTIVITY_TRANSLATABLE = ["name", "shortDescription", "description", "scheduleText"] as const;
+export const ACTIVITY_TRANSLATABLE = ["name", "shortDescription", "description", "scheduleText", "priceText"] as const;
 export const PLAN_TRANSLATABLE = ["name", "description", "scheduleText", "extraInfo"] as const;
 export const SESSION_TRANSLATABLE = ["title", "notes"] as const;
 export const HERO_SLIDE_TRANSLATABLE = ["eyebrow", "title", "text", "ctaLabel"] as const;
@@ -205,6 +205,11 @@ export const activities = pgTable(
     imageUrl: text("image_url"),
     /** Billetterie externe (facultatif) : si renseignée, la réservation se fait sur ce site et non sur le nôtre. */
     ticketUrl: text("ticket_url"),
+    /**
+     * Description du prix (billetterie externe uniquement, ex. « À partir de 30 € ») : affichée à la place du prix.
+     * Colonne ajoutée au démarrage (voir src/lib/schema-upgrades.ts).
+     */
+    priceText: varchar("price_text", { length: 160 }),
     /**
      * Le client doit-il confirmer sa présence à chaque séance ? Non (false) : tout inscrit est marqué présent d'office.
      * Vide sur les activités antérieures à ce champ : renseigné au démarrage (voir src/lib/schema-upgrades.ts).

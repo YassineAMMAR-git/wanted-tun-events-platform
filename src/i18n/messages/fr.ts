@@ -773,6 +773,16 @@ const fr = {
       imageHint: "Photo affichée en fond de la page et sur la carte de l’événement. Format paysage conseillé.",
       create: "Créer l’activité",
     },
+    externalTicket: {
+      toggle: "Billetterie externe",
+      toggleHint: "Cochez si la réservation et le paiement se font sur un autre site : le bouton de réservation y enverra le client et rien n’est vendu sur notre site.",
+      priceDisabled: "Billetterie externe : le prix n’est pas utilisé, c’est la description du prix qui s’affiche.",
+      url: "Lien de billetterie externe *",
+      urlHint: "Adresse de la page de réservation sur le site partenaire.",
+      priceText: "Description du prix",
+      priceTextPlaceholder: "À partir de 30 €",
+      priceTextHint: "Affichée à la place du prix sur l’affiche de l’activité (ex. « À partir de 30 € », « 25 € à 60 € selon la place »).",
+    },
     activityDetail: {
       duplicateSession: "Dupliquer cette séance",
       duplicateLast: "Dupliquer la dernière séance créée",
@@ -1274,6 +1284,7 @@ const fr = {
       subCancelled: "annulé",
     },
     flash: {
+      ticketUrlRequired: "Billetterie externe cochée : collez le lien de la billetterie.",
       ticketUrlInvalid: "Le lien de billetterie n’est pas une adresse valide (ex. https://www.billetterie.com/mon-evenement).",
       slideTitleRequired: "Le titre de la diapositive est obligatoire.",
       slideImageInvalid: "Ajoutez une photo à la diapositive.",

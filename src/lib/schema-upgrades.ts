@@ -36,6 +36,9 @@ export async function runSchemaUpgrades(): Promise<void> {
   await db.execute(sql`alter table users add column if not exists unsubscribe_token varchar(64)`);
   await db.execute(sql`create unique index if not exists users_unsubscribe_token_unique on users (unsubscribe_token)`);
 
+  // Description du prix d'une activité à billetterie externe (« À partir de 30 € »), affichée à la place du prix.
+  await db.execute(sql`alter table activities add column if not exists price_text varchar(160)`);
+
   // Confirmation de présence choisie activité par activité.
   await db.execute(sql`alter table activities add column if not exists confirm_attendance boolean`);
   // Activités antérieures à ce choix : les excursions et séjours n'ont plus de confirmation, les autres la gardent.

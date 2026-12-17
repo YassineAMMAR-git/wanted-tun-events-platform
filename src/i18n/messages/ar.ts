@@ -772,6 +772,16 @@ const ar: Messages = {
       imageHint: "صورة تظهر في خلفية الصفحة وعلى بطاقة الفعالية. يُنصح بالوضع الأفقي.",
       create: "إنشاء النشاط",
     },
+    externalTicket: {
+      toggle: "موقع تذاكر خارجي",
+      toggleHint: "حدّد هذا الخيار إذا كان الحجز والدفع يتمّان على موقع آخر: سيحوّل زر الحجز العميل إليه ولا يُباع شيء على موقعنا.",
+      priceDisabled: "موقع تذاكر خارجي: لا يُستعمل السعر، ويُعرض وصف السعر مكانه.",
+      url: "رابط موقع التذاكر الخارجي *",
+      urlHint: "عنوان صفحة الحجز على الموقع الشريك.",
+      priceText: "وصف السعر",
+      priceTextPlaceholder: "ابتداءً من 30 €",
+      priceTextHint: "يُعرض مكان السعر على ملصق النشاط (مثال: « ابتداءً من 30 € »، « من 25 € إلى 60 € حسب المقعد »).",
+    },
     activityDetail: {
       duplicateSession: "تكرار هذه الحصة",
       duplicateLast: "تكرار آخر حصة أُنشئت",
@@ -1270,6 +1280,7 @@ const ar: Messages = {
       subCancelled: "ملغى",
     },
     flash: {
+      ticketUrlRequired: "تم تحديد موقع تذاكر خارجي: ألصق رابط موقع التذاكر.",
       ticketUrlInvalid: "رابط موقع التذاكر ليس عنوانًا صالحًا (مثال: https://www.billetterie.com/mon-evenement).",
       slideTitleRequired: "عنوان الشريحة إلزامي.",
       slideImageInvalid: "أضف صورة إلى الشريحة.",

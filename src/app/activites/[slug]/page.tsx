@@ -71,7 +71,11 @@ export default async function ActivityDetailPage({
   const nextDateLabel = shownDate
     ? tCommon("dateAtTime", { date: formatDate(shownDate.startsAt, locale), time: formatTime(shownDate.startsAt, locale) })
     : t("dateTba");
-  const ticketPrice = hasTiers
+  // Billetterie externe : la description du prix saisie (« À partir de 30 € ») remplace le prix affiché.
+  const priceText = externalTicketUrl && activity.priceText ? activity.priceText : null;
+  const ticketPrice = priceText
+    ? priceText
+    : hasTiers
     ? prices.length > 1
       ? t("fromPrice", { price: tierPrice(minTierCents) })
       : tierPrice(minTierCents)
@@ -113,7 +117,7 @@ export default async function ActivityDetailPage({
                   `🕒 ${activity.scheduleText ?? tCommon("none")}`,
                   `⏱️ ${formatDuration(activity.durationMinutes, locale)}`,
                   `👥 ${t("places", { count: activity.capacity })}`,
-                  `🎟️ ${formatPrice(activity.priceCents, locale)}`,
+                  `🎟️ ${priceText ?? formatPrice(activity.priceCents, locale)}`,
                 ]
               : [
                   `📅 ${nextDateLabel}`,
@@ -147,7 +151,7 @@ export default async function ActivityDetailPage({
                   [t("address"), address],
                   [t("schedule"), activity.scheduleText ?? tCommon("none")],
                   [t("sessionDuration"), formatDuration(activity.durationMinutes, locale)],
-                  [t("pricePerSession"), formatPrice(activity.priceCents, locale)],
+                  [t("pricePerSession"), priceText ?? formatPrice(activity.priceCents, locale)],
                   [t("plans"), tCommon("plansCount", { count: plans.length })],
                   [t("upcomingCount"), String(upcomingTotal)],
                 ]

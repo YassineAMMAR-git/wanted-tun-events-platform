@@ -93,7 +93,10 @@ export default async function ActivitiesPage({
             <div className="flex gap-2">
               <dt className="shrink-0 text-zinc-500">{memberships ? t("price") : t("ticket")}</dt>
               <dd className="text-zinc-700">
-                {minPrice
+                {/* Billetterie externe : la description du prix saisie (« À partir de 30 € ») remplace le prix. */}
+                {activity.ticketUrl && activity.priceText
+                  ? activity.priceText
+                  : minPrice
                   ? t("fromPrice", { price: formatPrice(minPrice, locale) })
                   : !memberships && tierCount > 0
                     ? tierCount > 1 && (tierMin ?? 0) > 0

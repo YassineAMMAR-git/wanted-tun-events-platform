@@ -32,6 +32,7 @@ import { Flash } from "@/components/flash";
 import { TranslationFields } from "@/components/translation-fields";
 import { ImageUploadField } from "@/components/image-upload-field";
 import { TicketPriceFields } from "@/components/ticket-price-fields";
+import { ExternalTicketFields } from "@/components/external-ticket-fields";
 import { PlanFields } from "@/app/admin/_components/plan-fields";
 import { isRecurring } from "@/lib/memberships";
 import { loadPromotions, promoPlanOptions } from "@/lib/promotions";
@@ -216,18 +217,13 @@ export default async function AdminActivityDetail({
               className="input"
             />
           </div>
-          <div>
-            <label className="label" htmlFor="price">
-              {memberships ? t("price") : t("event.price")}
-            </label>
-            <input
-              id="price"
-              name="price"
-              type="number"
-              step="0.01"
-              min={0}
-              defaultValue={centsToEurosInput(activity.priceCents)}
-              className="input"
+          <div className="sm:col-span-2">
+            <ExternalTicketFields
+              priceLabel={memberships ? t("price") : t("event.price")}
+              defaultPrice={centsToEurosInput(activity.priceCents)}
+              defaultTicketUrl={activity.ticketUrl}
+              defaultPriceText={activity.priceText}
+              translations={activity.translations}
             />
           </div>
           {/* Tarifs : uniquement pour un événement unique (une activité à séances a ses abonnements). */}
@@ -249,22 +245,6 @@ export default async function AdminActivityDetail({
               {t("confirmAttendanceLabel")}
             </label>
             <p className="mt-1 text-xs text-zinc-500">{t("confirmAttendanceHint")}</p>
-          </div>
-          <div className="sm:col-span-2">
-            <label className="label" htmlFor="ticketUrl">
-              {t("ticketUrl")}
-            </label>
-            <input
-              id="ticketUrl"
-              name="ticketUrl"
-              type="url"
-              maxLength={500}
-              defaultValue={activity.ticketUrl ?? ""}
-              placeholder="https://…"
-              className="input"
-              dir="ltr"
-            />
-            <p className="mt-1 text-xs text-zinc-500">{t("ticketUrlHint")}</p>
           </div>
           <div className="sm:col-span-2">
             <ImageUploadField name="imageUrl" label={t("image")} hint={t("imageHint")} defaultValue={activity.imageUrl} />
