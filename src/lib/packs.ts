@@ -539,10 +539,16 @@ export type RemoveParticipantResult = "ok" | "notFound" | "consumed";
  * Retire un inscrit d'une séance.
  *  - Séance d'un pack qui a déjà eu lieu : refusé (elle est décomptée ; la retirer offrirait une séance). Pour un
  *    absent, l'administration le marque absent.
- *  - Séance d'un pack à venir : le client est inscrit à une autre séance (pas celle-ci) — il garde ses séances payées.
+ *  - Séance d'un pack à venir : par défaut la séance est PERDUE (rien n'est rendu : c'est ainsi que l'administration
+ *    enlève une séance en trop). Seulement si `giveBack` (case « Rendre la séance au client ») : le client a une séance
+ *    à attribuer de plus, donnée sur une autre séance que celle-ci (changement de date).
  *  - Billet ou ajout manuel : la présence est simplement retirée.
  */
-export async function removeParticipant(attendanceId: number, sessionId: number): Promise<RemoveParticipantResult> {
+export async function removeParticipant(
+  attendanceId: number,
+  sessionId: number,
+  giveBack = false,
+): Promise<RemoveParticipantResult> {
   const row = (await db.select({ activityId: sessions.activityId }).from(sessions).where(eq(sessions.id, sessionId)).limit(1))[0];
   if (!row) return "notFound";
   return withPackLock([row.activityId], async (tx) => {
@@ -561,8 +567,9 @@ export async function removeParticipant(attendanceId: number, sessionId: number)
       return "consumed";
     }
     await tx.delete(attendances).where(eq(attendances.id, attendanceId));
-    // Séance à venir de son pack : le client a une séance à attribuer de plus (une autre que celle-ci).
-    if (fromPack && current.session.status === "scheduled") await creditReplacement(tx, [current.subscription!]);
+    // Séance à venir de son pack, rendue sur demande explicite : une séance à attribuer de plus (une autre que celle-ci).
+    // Sans la case cochée, rien n'est rendu : la séance est perdue et le site ne la redonnera jamais.
+    if (giveBack && fromPack && current.session.status === "scheduled") await creditReplacement(tx, [current.subscription!]);
     if (fromPack) {
       await reconcileActivityPacks(tx, current.session.activityId, { skipSessionId: sessionId, userId: current.attendance.userId });
     }

@@ -965,6 +965,8 @@ const fr = {
       packManual: "Hors abonnement ({amount})",
       outsidePack: "Hors abonnement : séance en plus du pack, vendue ou offerte",
       outsidePackHint: "Sans cette case, un client abonné à cette activité est inscrit sur son pack : si son pack est complet, il change de date (sa séance à venir la plus lointaine est libérée). Il ne reçoit jamais une séance de plus que ce qu’il a payé.",
+      giveBack: "Rendre la séance au client",
+      giveBackHint: "Cochée : le client reçoit une autre séance à la place (changement de date). Non cochée : la séance est perdue et ne sera jamais redonnée (séance en trop).",
     },
     plans: {
       pendingPacksTitle: "{count, plural, one {# abonnement a} other {# abonnements ont}} des séances payées sans date",

@@ -774,8 +774,10 @@ export async function removeParticipantAction(formData: FormData): Promise<void>
   const id = num(formData, "id");
   const sessionId = num(formData, "sessionId");
   const back = `/admin/seances/${sessionId}`;
-  // Séance d'un pack déjà passée : refusé (elle est décomptée). Séance à venir : le client est inscrit à une autre.
-  const result = await runPackOperation(back, () => removeParticipant(id, sessionId));
+  // Séance d'un pack déjà passée : refusé (elle est décomptée). Séance à venir : perdue, sauf si « Rendre la séance au
+  // client » est cochée (le client est alors inscrit à une autre séance).
+  const giveBack = formData.get("giveBack") === "on";
+  const result = await runPackOperation(back, () => removeParticipant(id, sessionId, giveBack));
   if (result === "consumed") redirect(withMessage(back, "erreur", "participantRemovePast"));
   redirect(withMessage(back, "ok", "participantRemoved"));
 }

@@ -264,12 +264,20 @@ export default async function AdminSessionDetail({
                             </button>
                           </form>
                         ))}
-                        <form action={removeParticipantAction}>
+                        <form action={removeParticipantAction} className="flex items-center gap-2">
                           <input type="hidden" name="id" value={participant.attendance.id} />
                           <input type="hidden" name="sessionId" value={session.id} />
                           <button className="btn btn-danger btn-sm" type="submit">
                             {t("remove")}
                           </button>
+                          {participant.subscriptionKind === "membership" &&
+                          session.status === "scheduled" &&
+                          !isPast(session.startsAt) ? (
+                            <label className="flex items-center gap-1 text-xs text-zinc-600" title={t("giveBackHint")}>
+                              <input type="checkbox" name="giveBack" />
+                              {t("giveBack")}
+                            </label>
+                          ) : null}
                         </form>
                       </div>
                     </td>

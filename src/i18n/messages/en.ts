@@ -960,6 +960,8 @@ const en: Messages = {
       packManual: "Outside membership ({amount})",
       outsidePack: "Outside membership: an extra session on top of the pack, sold or free",
       outsidePackHint: "Without this box, a client with a membership for this activity is registered on their pack: if the pack is full, they change date (their furthest upcoming session is released). They never get more sessions than they paid for.",
+      giveBack: "Give the session back",
+      giveBackHint: "Ticked: the client gets another session instead (date change). Unticked: the session is lost and will never be given back (extra session).",
     },
     plans: {
       pendingPacksTitle: "{count, plural, one {# membership has} other {# memberships have}} paid sessions without a date",

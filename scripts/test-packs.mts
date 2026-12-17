@@ -278,9 +278,30 @@ scenario("Retirer un abonné : séance passée refusée ; séance à venir rempl
   const att = async (sessionId: number) =>
     (await db.select().from(attendances).where(and(eq(attendances.sessionId, sessionId), eq(attendances.userId, u))))[0]!.id;
   expect("retrait d'une séance passée", await removeParticipant(await att(s[0]!), s[0]!), "consumed");
-  expect("retrait d'une séance à venir", await removeParticipant(await att(s[2]!), s[2]!), "ok");
+  expect("retrait d'une séance à venir, rendue", await removeParticipant(await att(s[2]!), s[2]!, true), "ok");
   expect("séances du pack", await held(p), [s[0], s[1], s[3], s[4]]);
   await invariant("retrait");
+});
+
+scenario("Retirer une séance en trop (case non cochée) : perdue, jamais redonnée ensuite", async () => {
+  await setup();
+  const s = [];
+  for (let i = 0; i < 4; i++) s.push(await session(3 + 7 * i));
+  const u = await user();
+  const p = await buyPack(u, 2);
+  expect("pack avant", await held(p), [s[0], s[1]]);
+  const a = (await db.select().from(attendances).where(and(eq(attendances.sessionId, s[1]!), eq(attendances.userId, u))))[0]!;
+  expect("retrait sans rendre", await removeParticipant(a.id, s[1]!), "ok");
+  const pendingOf = async () => (await db.select().from(subscriptions).where(eq(subscriptions.id, p)))[0]!.sessionsPending;
+  expect("séances du pack après retrait", await held(p), [s[0]]);
+  expect("aucune séance à attribuer", await pendingOf(), 0);
+  await createSessionWithPacks({ activityId, startsAt: at(40), status: "scheduled" });
+  await changeSession(s[2]!, { status: "cancelled" });
+  await changeSession(s[2]!, { status: "scheduled" });
+  await deleteSessionWithPacks(s[3]!);
+  expect("toujours rien de redonné", await held(p), [s[0]]);
+  expect("toujours aucune séance à attribuer", await pendingOf(), 0);
+  await invariant("retrait sans rendre");
 });
 
 scenario("Ajout manuel : pack avec une place / pack complet / hors pack / pack sans séance à venir", async () => {
@@ -527,7 +548,7 @@ scenario("Fuzz : 600 opérations aléatoires — aucun pack ne gagne de séance 
         const atts = await db.select().from(attendances).where(eq(attendances.sessionId, pick.id));
         const a = atts[rand(Math.max(atts.length, 1))];
         if (a) {
-          const r = await removeParticipant(a.id, pick.id);
+          const r = await removeParticipant(a.id, pick.id, rand(2) === 0);
           if (r === "ok" && a.subscriptionId === null) manualAllowed -= 1;
         }
       } else if (op === 9) await timePasses(1 + rand(3));
