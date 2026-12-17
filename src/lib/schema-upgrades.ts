@@ -36,6 +36,32 @@ export async function runSchemaUpgrades(): Promise<void> {
   await db.execute(sql`alter table users add column if not exists unsubscribe_token varchar(64)`);
   await db.execute(sql`create unique index if not exists users_unsubscribe_token_unique on users (unsubscribe_token)`);
 
+  // Équipe : invitations (manager, coach…) et périmètre des coachs.
+  await db.execute(sql`
+    create table if not exists staff_invitations (
+      id serial primary key,
+      user_id integer not null references users(id) on delete cascade,
+      token_hash varchar(64) not null,
+      expires_at timestamptz not null,
+      profile_completed_at timestamptz,
+      invited_by integer references users(id) on delete set null,
+      created_at timestamptz not null default now()
+    )
+  `);
+  await db.execute(sql`create unique index if not exists staff_invitations_user_unique on staff_invitations (user_id)`);
+  await db.execute(sql`create unique index if not exists staff_invitations_token_hash_unique on staff_invitations (token_hash)`);
+  await db.execute(sql`
+    create table if not exists coach_scopes (
+      id serial primary key,
+      user_id integer not null references users(id) on delete cascade,
+      category_id integer references categories(id) on delete cascade,
+      activity_id integer references activities(id) on delete cascade,
+      created_at timestamptz not null default now(),
+      constraint coach_scopes_target check ((category_id is null) <> (activity_id is null))
+    )
+  `);
+  await db.execute(sql`create index if not exists coach_scopes_user_idx on coach_scopes (user_id)`);
+
   // Description du prix d'une activité à billetterie externe (« À partir de 30 € »), affichée à la place du prix.
   await db.execute(sql`alter table activities add column if not exists price_text varchar(160)`);
 

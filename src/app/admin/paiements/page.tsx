@@ -1,3 +1,4 @@
+import { requireBackOffice } from "@/lib/auth";
 import { and, asc, desc, eq, ilike, ne, or, sql, type SQL } from "drizzle-orm";
 import { getLocale, getTranslations } from "next-intl/server";
 import { db } from "@/db";
@@ -102,6 +103,7 @@ export default async function AdminPaymentsPage({
 }: {
   searchParams: Promise<{ ok?: string; erreur?: string; page?: string; activite?: string; q?: string; statut?: string }>;
 }) {
+  await requireBackOffice();
   const { ok, erreur, page: rawPage, activite, q, statut } = await searchParams;
   const [locale, t, tCommon, activityList] = await Promise.all([
     getLocale(),

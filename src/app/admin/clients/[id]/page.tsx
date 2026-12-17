@@ -1,3 +1,4 @@
+import { canSeeRevenue, requireBackOffice } from "@/lib/auth";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { desc, eq } from "drizzle-orm";
@@ -60,6 +61,7 @@ export default async function AdminClientDetail({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ ok?: string; erreur?: string }>;
 }) {
+  const viewer = await requireBackOffice();
   const { id } = await params;
   const { ok, erreur } = await searchParams;
   const clientId = Number(id);
@@ -115,9 +117,12 @@ export default async function AdminClientDetail({
       </nav>
 
       <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Stat label={t("statSpent")} value={formatPrice(spentCents, locale)} hint={t("statSpentHint", {
-            count: subs.filter((row) => row.subscription.status !== "cancelled" || row.subscription.paymentStatus === "paid").length,
-          })} />
+        {/* Montant dépensé : administrateur uniquement (le manager ne voit pas le chiffre d'affaires). */}
+        {canSeeRevenue(viewer) ? (
+          <Stat label={t("statSpent")} value={formatPrice(spentCents, locale)} hint={t("statSpentHint", {
+              count: subs.filter((row) => row.subscription.status !== "cancelled" || row.subscription.paymentStatus === "paid").length,
+            })} />
+        ) : null}
         <Stat label={t("statSessions")} value={history.length} hint={t("statSessionsHint", { count: past })} />
         <Stat label={t("statConfirmed")} value={confirmed} />
         <Stat label={t("statDeclined")} value={declined} />
@@ -183,7 +188,12 @@ export default async function AdminClientDetail({
             </label>
             <select id="role" name="role" defaultValue={client.role} className="select">
               <option value="client">{tStatus("role.client")}</option>
-              <option value="admin">{tStatus("role.admin")}</option>
+              <option value="coach">{tStatus("role.coach")}</option>
+              <option value="manager">{tStatus("role.manager")}</option>
+              {/* Rôle administrateur : donné ou retiré par un administrateur seulement. */}
+              {viewer.role === "admin" || client.role === "admin" ? (
+                <option value="admin">{tStatus("role.admin")}</option>
+              ) : null}
             </select>
           </div>
           <div>

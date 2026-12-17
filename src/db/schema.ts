@@ -59,8 +59,16 @@ export const users = pgTable(
   ],
 );
 
-export const USER_ROLES = ["client", "admin"] as const;
+/**
+ * « admin »   : accès complet ;
+ * « manager » : comme l'administrateur, sans le chiffre d'affaires ni la gestion des comptes administrateurs ;
+ * « coach »   : séances de son périmètre uniquement (voir coach_scopes et src/lib/auth/permissions.ts).
+ */
+export const USER_ROLES = ["client", "admin", "manager", "coach"] as const;
 export type UserRole = (typeof USER_ROLES)[number];
+/** Rôles de l'équipe : accès à l'interface de gestion (/admin), selon leurs droits. */
+export const STAFF_ROLES = ["admin", "manager", "coach"] as const;
+export type StaffRole = (typeof STAFF_ROLES)[number];
 
 /* ------------------------------------------------------------------ */
 /* Sessions de connexion (jeton aléatoire, seul son empreinte est stockée) */
@@ -149,6 +157,35 @@ export const passwordResetTokens = pgTable(
 );
 
 /* ------------------------------------------------------------------ */
+/* Invitations des membres de l'équipe (manager, coach…)               */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Invitation envoyée par l'administration : le lien (7 jours) mène à /bienvenue, où l'invité renseigne ses
+ * informations personnelles puis choisit son mot de passe. Supprimée quand le compte est activé.
+ * Créée au démarrage si elle manque (voir src/lib/schema-upgrades.ts).
+ */
+export const staffInvitations = pgTable(
+  "staff_invitations",
+  {
+    id: serial("id").primaryKey(),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    tokenHash: varchar("token_hash", { length: 64 }).notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    /** Étape 1 faite : informations personnelles enregistrées ; reste le mot de passe. */
+    profileCompletedAt: timestamp("profile_completed_at", { withTimezone: true }),
+    invitedBy: integer("invited_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("staff_invitations_user_unique").on(table.userId),
+    uniqueIndex("staff_invitations_token_hash_unique").on(table.tokenHash),
+  ],
+);
+
+/* ------------------------------------------------------------------ */
 /* Catégories d'activités                                              */
 /* ------------------------------------------------------------------ */
 export const categories = pgTable(
@@ -226,6 +263,29 @@ export const activities = pgTable(
     uniqueIndex("activities_slug_unique").on(table.slug),
     index("activities_category_idx").on(table.categoryId),
   ],
+);
+
+/* ------------------------------------------------------------------ */
+/* Périmètre d'un coach : catégories et activités qu'il gère           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Une ligne par catégorie (category_id) ou par activité (activity_id) confiée à un coach.
+ * Une catégorie donne accès à toutes ses activités, y compris celles créées plus tard.
+ * Créée au démarrage si elle manque (voir src/lib/schema-upgrades.ts).
+ */
+export const coachScopes = pgTable(
+  "coach_scopes",
+  {
+    id: serial("id").primaryKey(),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    categoryId: integer("category_id").references(() => categories.id, { onDelete: "cascade" }),
+    activityId: integer("activity_id").references(() => activities.id, { onDelete: "cascade" }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("coach_scopes_user_idx").on(table.userId)],
 );
 
 /* ------------------------------------------------------------------ */
@@ -571,3 +631,5 @@ export type PaymentLink = typeof paymentLinks.$inferSelect;
 export type PlanPromotion = typeof planPromotions.$inferSelect;
 export type UserConsent = typeof userConsents.$inferSelect;
 export type SessionDocument = typeof sessionDocuments.$inferSelect;
+export type StaffInvitation = typeof staffInvitations.$inferSelect;
+export type CoachScope = typeof coachScopes.$inferSelect;

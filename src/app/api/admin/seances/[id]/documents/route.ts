@@ -1,7 +1,4 @@
-import { eq } from "drizzle-orm";
-import { db } from "@/db";
-import { sessions } from "@/db/schema";
-import { getCurrentUser } from "@/lib/auth";
+import { canAccessSession, getCurrentUser, isStaffRole } from "@/lib/auth";
 import {
   cleanFileName,
   isPdf,
@@ -18,7 +15,7 @@ export const dynamic = "force-dynamic";
  */
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const user = await getCurrentUser();
-  if (user?.role !== "admin") return new Response(null, { status: 403 });
+  if (!user || !isStaffRole(user.role)) return new Response(null, { status: 403 });
 
   // Requête venue d'une autre origine : refusée (le cookie de session est déjà en SameSite=Lax).
   const origin = request.headers.get("origin");
@@ -26,8 +23,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
 
   const sessionId = Number((await params).id);
   if (!Number.isInteger(sessionId) || sessionId <= 0) return new Response(null, { status: 404 });
-  const exists = await db.select({ id: sessions.id }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
-  if (exists.length === 0) return new Response(null, { status: 404 });
+  // Séance inexistante ou hors du périmètre du coach : même réponse.
+  if (!(await canAccessSession(user, sessionId))) return new Response(null, { status: 404 });
 
   let form: FormData;
   try {

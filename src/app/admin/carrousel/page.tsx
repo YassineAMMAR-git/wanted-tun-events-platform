@@ -1,3 +1,4 @@
+import { requireBackOffice } from "@/lib/auth";
 import { asc } from "drizzle-orm";
 import { getTranslations } from "next-intl/server";
 import { db } from "@/db";
@@ -25,6 +26,7 @@ export default async function AdminCarouselPage({
 }: {
   searchParams: Promise<{ ok?: string; erreur?: string }>;
 }) {
+  await requireBackOffice();
   const { ok, erreur } = await searchParams;
   const [t, tCommon, slides] = await Promise.all([
     getTranslations("admin.carousel"),

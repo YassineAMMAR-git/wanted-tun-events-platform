@@ -1,4 +1,4 @@
-import { getCurrentUser } from "@/lib/auth";
+import { canManage, getCurrentUser } from "@/lib/auth";
 import { MAX_IMAGE_BYTES, saveImage, sniffImageType } from "@/lib/media";
 
 export const dynamic = "force-dynamic";
@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
  */
 export async function POST(request: Request) {
   const user = await getCurrentUser();
-  if (user?.role !== "admin") return Response.json({ error: "forbidden" }, { status: 403 });
+  if (!canManage(user)) return Response.json({ error: "forbidden" }, { status: 403 });
 
   // Requête venue d'une autre origine : refusée (le cookie de session est déjà en SameSite=Lax).
   const origin = request.headers.get("origin");

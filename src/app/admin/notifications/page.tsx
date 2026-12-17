@@ -1,3 +1,4 @@
+import { requireBackOffice } from "@/lib/auth";
 import { getLocale, getTranslations } from "next-intl/server";
 import { runRemindersAction, toggleRuleAction, updateRuleAction } from "@/app/actions/admin";
 import { getNotificationCounts, getNotificationRules, getNotifications } from "@/lib/queries";
@@ -40,6 +41,7 @@ export default async function AdminNotificationsPage({
 }: {
   searchParams: Promise<{ ok?: string; erreur?: string; page?: string }>;
 }) {
+  await requireBackOffice();
   const { ok, erreur, page: rawPage } = await searchParams;
   const [locale, t, tStatus] = await Promise.all([
     getLocale(),

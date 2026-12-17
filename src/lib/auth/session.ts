@@ -86,9 +86,11 @@ export async function requireUser(): Promise<User> {
   return user;
 }
 
+/** Administrateur uniquement (pas le manager ni le coach : voir src/lib/auth/permissions.ts). */
 export async function requireAdmin(): Promise<User> {
   const user = await getCurrentUser();
   if (!user) redirect("/connexion");
+  if (user.role === "manager" || user.role === "coach") redirect("/admin");
   if (user.role !== "admin") redirect("/espace-personnel");
   return user;
 }

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { USER_ROLES } from "@/db/schema";
+import { STAFF_ROLES, USER_ROLES } from "@/db/schema";
 import { locales } from "@/i18n/config";
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "@/lib/validation/constants";
 
@@ -66,6 +66,10 @@ const optionalCity = z
   .refine((value) => value === "" || CITY_NAME.test(value), "validation.cityInvalid")
   .transform((value) => value || null);
 
+/** Téléphone et ville obligatoires : informations personnelles d'un membre de l'équipe. */
+const requiredPhone = optionalPhone.refine((value) => value !== null, "validation.phoneRequired");
+const requiredCity = optionalCity.refine((value) => value !== null, "validation.cityRequired");
+
 function normalizePhone(value: string): string {
   const french = /^(?:(?:\+|00)33|0)([1-9])(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(value);
   if (french) return `+33 ${french.slice(1).join(" ")}`;
@@ -100,6 +104,23 @@ export const resetPasswordSchema = z
     path: ["confirm"],
     message: "validation.passwordMismatch",
   });
+
+/** Activation d'un compte de l'équipe, étape 1 : informations personnelles (toutes obligatoires). */
+export const STAFF_PROFILE_FIELDS = ["token", "firstName", "lastName", "phone", "city"] as const;
+export const staffProfileSchema = z.object({
+  token: z.string().min(1).max(128),
+  firstName: personName("firstName"),
+  lastName: personName("lastName"),
+  phone: requiredPhone,
+  city: requiredCity,
+});
+
+/** Invitation d'un membre de l'équipe depuis l'administration : rôle et adresse e-mail. */
+export const STAFF_INVITE_FIELDS = ["email", "role"] as const;
+export const staffInviteSchema = z.object({
+  email: emailSchema,
+  role: z.enum(STAFF_ROLES, "validation.roleInvalid"),
+});
 
 export const REGISTER_FIELDS = ["firstName", "lastName", "email", "phone", "city", "password", "confirm", "terms"] as const;
 export const registerSchema = z

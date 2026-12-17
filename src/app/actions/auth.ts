@@ -11,12 +11,16 @@ import {
   createSession,
   destroySession,
   getCurrentUser,
+  hasPendingInvitation,
   hashPassword,
+  isStaffRole,
   resetPasswordWithToken,
   revokeUserSessions,
   sendAccountAlreadyExistsEmail,
   sendPasswordResetEmail,
+  sendStaffInvitation,
   sendVerificationEmail,
+  staffHome,
   verifyPassword,
 } from "@/lib/auth";
 import { LOGIN_LOCK_MS, LOGIN_MAX_ATTEMPTS } from "@/lib/auth/constants";
@@ -117,7 +121,7 @@ export async function loginAction(_previous: LoginState, formData: FormData): Pr
   }
 
   await createSession(user);
-  const fallback = user.role === "admin" ? "/admin" : "/espace-personnel";
+  const fallback = isStaffRole(user.role) ? staffHome(user) : "/espace-personnel";
   redirect(safeRedirectPath(parsed.data.next, fallback));
 }
 
@@ -177,7 +181,9 @@ export async function resendVerificationAction(_previous: FormState<ResendField>
   if (!parsed.success) return validationErrorState(parsed.error, raw);
 
   const user = (await db.select().from(users).where(eq(users.email, parsed.data.email)).limit(1))[0];
-  if (user && !user.emailVerifiedAt) await sendVerificationEmail(user);
+  // Membre de l'équipe invité : c'est le lien d'invitation qui active le compte, on le renvoie.
+  if (user && (await hasPendingInvitation(user.id))) await sendStaffInvitation(user);
+  else if (user && !user.emailVerifiedAt) await sendVerificationEmail(user);
 
   return {
     status: "success",
@@ -203,7 +209,10 @@ export async function requestPasswordResetAction(
 
   try {
     const user = (await db.select().from(users).where(eq(users.email, parsed.data.email)).limit(1))[0];
-    if (user) await sendPasswordResetEmail(user);
+    // Invitation pas encore acceptée : le compte n'a pas de mot de passe, on renvoie le lien d'invitation
+    // (sinon un invité pourrait activer son compte sans renseigner ses informations personnelles).
+    if (user && (await hasPendingInvitation(user.id))) await sendStaffInvitation(user);
+    else if (user) await sendPasswordResetEmail(user);
   } catch (error) {
     // L'échec reste côté serveur : le message affiché ne doit pas dépendre de l'existence du compte.
     console.error("[auth] envoi du lien de réinitialisation impossible", error);

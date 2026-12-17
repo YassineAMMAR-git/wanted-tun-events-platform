@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { getTranslations } from "next-intl/server";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentUser, isStaffRole, staffHome } from "@/lib/auth";
 import { logoutAction } from "@/app/actions/auth";
 import { LanguageSwitcher } from "@/components/language-switcher";
 import { MobileMenu } from "@/components/mobile-menu";
@@ -45,9 +45,9 @@ export default async function SiteHeader() {
               {t("mySpace")}
             </Link>
           ) : null}
-          {user?.role === "admin" ? (
+          {user && isStaffRole(user.role) ? (
             <Link
-              href="/admin"
+              href={staffHome(user)}
               className="rounded-full px-3 py-1.5 text-sm font-semibold text-gold-dark transition hover:bg-amber-50"
             >
               {t("admin")}
@@ -94,8 +94,8 @@ export default async function SiteHeader() {
                   {t("mySpace")}
                 </Link>
               ) : null}
-              {user?.role === "admin" ? (
-                <Link href="/admin" className="rounded-lg px-3 py-2 text-sm font-semibold text-gold-dark hover:bg-amber-50">
+              {user && isStaffRole(user.role) ? (
+                <Link href={staffHome(user)} className="rounded-lg px-3 py-2 text-sm font-semibold text-gold-dark hover:bg-amber-50">
                   {t("admin")}
                 </Link>
               ) : null}

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { getTranslations } from "next-intl/server";
-import { requireAdmin } from "@/lib/auth";
+import { canManage, requireStaff } from "@/lib/auth";
 import { ensureSeeded } from "@/lib/seed";
 
 export const dynamic = "force-dynamic";
@@ -16,12 +16,18 @@ const links = [
   { href: "/admin/abonnements", key: "plans", icon: "💳" },
   { href: "/admin/paiements", key: "payments", icon: "💶" },
   { href: "/admin/notifications", key: "notifications", icon: "✉️" },
+  { href: "/admin/equipe", key: "team", icon: "🧑‍🏫" },
 ] as const;
+
+/** Un coach ne voit que ses séances (et chaque page vérifie elle-même les droits : voir src/lib/auth/permissions.ts). */
+const coachLinks = [{ href: "/admin/seances", key: "sessions", icon: "🗓️" }] as const;
 
 export default async function AdminLayout({ children }: { children: ReactNode }) {
   await ensureSeeded();
-  const admin = await requireAdmin();
+  const admin = await requireStaff();
   const t = await getTranslations("admin");
+  const tStatus = await getTranslations("status");
+  const menu = canManage(admin) ? links : coachLinks;
 
   return (
     <div className="space-y-6">
@@ -30,12 +36,14 @@ export default async function AdminLayout({ children }: { children: ReactNode })
           <p className="eyebrow">{t("eyebrow")}</p>
           <h1 className="mt-1 text-2xl font-black text-zinc-900">{t("title")}</h1>
         </div>
-        <p className="text-sm text-zinc-600">{t("connectedAs", { name: `${admin.firstName} ${admin.lastName}` })}</p>
+        <p className="text-sm text-zinc-600">
+          {t("connectedAs", { name: `${admin.firstName} ${admin.lastName}` })} · {tStatus(`role.${admin.role}`)}
+        </p>
       </div>
 
       <nav className="scroll-x">
         <ul className="flex min-w-max gap-2">
-          {links.map((link) => (
+          {menu.map((link) => (
             <li key={link.href}>
               <Link
                 href={link.href}

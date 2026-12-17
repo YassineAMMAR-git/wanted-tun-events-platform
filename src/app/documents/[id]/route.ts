@@ -1,10 +1,10 @@
-import { getCurrentUser } from "@/lib/auth";
+import { canAccessSession, getCurrentUser } from "@/lib/auth";
 import { getSessionDocument, isEnrolled } from "@/lib/session-documents";
 
 export const dynamic = "force-dynamic";
 
 /**
- * Téléchargement d'un PDF de séance : réservé aux clients inscrits à la séance et à l'administration.
+ * Téléchargement d'un PDF de séance : réservé aux clients inscrits à la séance et à l'équipe qui gère la séance.
  * Jamais mis en cache par un intermédiaire, puisque l'accès dépend de la personne connectée.
  */
 export async function GET(request: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -19,7 +19,9 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   }
 
   const doc = await getSessionDocument(id);
-  if (!doc || (user.role !== "admin" && !(await isEnrolled(user.id, doc.sessionId)))) {
+  // Équipe : seulement les séances de son périmètre (toutes pour l'administrateur et le manager).
+  const allowed = doc && ((await canAccessSession(user, doc.sessionId)) || (await isEnrolled(user.id, doc.sessionId)));
+  if (!doc || !allowed) {
     return new Response(null, { status: 404, headers: { "Cache-Control": "no-store" } });
   }
 

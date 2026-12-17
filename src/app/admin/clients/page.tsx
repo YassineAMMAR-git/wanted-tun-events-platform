@@ -1,3 +1,5 @@
+import { canSeeRevenue, requireBackOffice } from "@/lib/auth";
+import { USER_ROLES } from "@/db/schema";
 import Link from "next/link";
 import { getLocale, getTranslations } from "next-intl/server";
 import { createClientAction, deleteClientAction } from "@/app/actions/admin";
@@ -29,6 +31,7 @@ export default async function AdminClientsPage({
     page?: string;
   }>;
 }) {
+  const viewer = await requireBackOffice();
   const { ok, erreur, page: rawPage, ...filters } = await searchParams;
   const [locale, t, tCommon, tStatus, tAuth, tDetail] = await Promise.all([
     getLocale(),
@@ -38,7 +41,13 @@ export default async function AdminClientsPage({
     getTranslations("auth"),
     getTranslations("admin.clientDetail"),
   ]);
-  const [total, revenue] = await Promise.all([countAdminClients(filters), getRevenueStats()]);
+  // Chiffre d'affaires et montants dépensés : administrateur uniquement (le manager ne les voit pas).
+  const showRevenue = canSeeRevenue(viewer);
+  if (!showRevenue && filters.tri === "depense") filters.tri = undefined;
+  const [total, revenue] = await Promise.all([
+    countAdminClients(filters),
+    showRevenue ? getRevenueStats() : Promise.resolve(null),
+  ]);
   // Liste par pages de 10 ; l'export Excel, lui, contient toujours tous les clients filtrés.
   const pageCount = Math.max(Math.ceil(total / PAGE_SIZE), 1);
   const page = readPage(rawPage, pageCount);
@@ -55,19 +64,21 @@ export default async function AdminClientsPage({
       <SectionTitle eyebrow={t("eyebrow")} title={t("title")} subtitle={t("subtitle")} />
 
       {/* Suivi des ventes : toutes les commandes payées du site, quels que soient les filtres ci-dessous. */}
-      <section>
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Stat
-            label={t("revenueTotal")}
-            value={formatPrice(revenue.total, locale)}
-            hint={t("revenueOrders", { count: revenue.orders })}
-          />
-          <Stat label={t("revenueMonth")} value={formatPrice(revenue.month, locale)} />
-          <Stat label={t("revenueMemberships")} value={formatPrice(revenue.memberships, locale)} />
-          <Stat label={t("revenueTickets")} value={formatPrice(revenue.tickets, locale)} />
-        </div>
-        <p className="mt-2 text-xs text-zinc-500">{t("revenueNote")}</p>
-      </section>
+      {revenue ? (
+        <section>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            <Stat
+              label={t("revenueTotal")}
+              value={formatPrice(revenue.total, locale)}
+              hint={t("revenueOrders", { count: revenue.orders })}
+            />
+            <Stat label={t("revenueMonth")} value={formatPrice(revenue.month, locale)} />
+            <Stat label={t("revenueMemberships")} value={formatPrice(revenue.memberships, locale)} />
+            <Stat label={t("revenueTickets")} value={formatPrice(revenue.tickets, locale)} />
+          </div>
+          <p className="mt-2 text-xs text-zinc-500">{t("revenueNote")}</p>
+        </section>
+      ) : null}
 
       <FilterBar
         action="/admin/clients"
@@ -87,8 +98,7 @@ export default async function AdminClientsPage({
           defaultValue={filters.role}
           placeholder={tCommon("all")}
           options={[
-            { value: "client", label: tStatus("role.client") },
-            { value: "admin", label: tStatus("role.admin") },
+            ...USER_ROLES.map((role) => ({ value: role, label: tStatus(`role.${role}`) })),
           ]}
         />
         <FilterSelect
@@ -122,7 +132,7 @@ export default async function AdminClientsPage({
             { value: "nom", label: t("sortName") },
             { value: "abonnements", label: t("sortSubscriptions") },
             { value: "billets", label: t("sortTickets") },
-            { value: "depense", label: t("sortSpent") },
+            ...(showRevenue ? [{ value: "depense", label: t("sortSpent") }] : []),
             { value: "seances", label: t("sortSessions") },
           ]}
         />
@@ -144,7 +154,7 @@ export default async function AdminClientsPage({
               <th>{t("colRole")}</th>
               <th>{t("colSubs")}</th>
               <th>{t("colTickets")}</th>
-              <th>{t("colSpent")}</th>
+              {showRevenue ? <th>{t("colSpent")}</th> : null}
               <th>{t("colSessions")}</th>
               <th>{t("colJoined")}</th>
               <th></th>
@@ -168,7 +178,7 @@ export default async function AdminClientsPage({
                   ) : null}
                 </td>
                 <td>
-                  <span className={`badge ${row.user.role === "admin" ? "border-violet-200 bg-violet-50 text-violet-700" : ""}`}>
+                  <span className={`badge ${row.user.role !== "client" ? "border-violet-200 bg-violet-50 text-violet-700" : ""}`}>
                     {tStatus(`role.${row.user.role}`)}
                   </span>
                 </td>
@@ -177,7 +187,9 @@ export default async function AdminClientsPage({
                   <span className="ms-1 text-xs text-emerald-700">{t("activeCount", { count: row.active })}</span>
                 </td>
                 <td className="text-zinc-800">{row.tickets}</td>
-                <td className="font-semibold whitespace-nowrap text-zinc-900">{formatPrice(row.spentCents, locale)}</td>
+                {showRevenue ? (
+                  <td className="font-semibold whitespace-nowrap text-zinc-900">{formatPrice(row.spentCents, locale)}</td>
+                ) : null}
                 <td className="text-zinc-700">{row.attendances}</td>
                 <td className="whitespace-nowrap text-zinc-600">{formatDate(row.user.createdAt, locale)}</td>
                 <td>
@@ -197,7 +209,7 @@ export default async function AdminClientsPage({
             ))}
             {clients.length === 0 ? (
               <tr>
-                <td colSpan={9} className="text-center text-zinc-500">
+                <td colSpan={showRevenue ? 9 : 8} className="text-center text-zinc-500">
                   {t("empty")}
                 </td>
               </tr>
@@ -258,7 +270,8 @@ export default async function AdminClientsPage({
               </label>
               <select id="role" name="role" className="select" defaultValue="client">
                 <option value="client">{tStatus("role.client")}</option>
-                <option value="admin">{tStatus("role.admin")}</option>
+                {/* Manager et coach : invités depuis la page Équipe. Administrateur : par un administrateur seulement. */}
+                {viewer.role === "admin" ? <option value="admin">{tStatus("role.admin")}</option> : null}
               </select>
             </div>
             <div>

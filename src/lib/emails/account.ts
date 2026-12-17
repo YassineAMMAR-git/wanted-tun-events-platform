@@ -127,3 +127,48 @@ export function passwordResetEmail(params: {
 
   return { subject: t("emails.passwordReset.subject"), text, html };
 }
+
+/** Invitation d'un membre de l'équipe (manager, coach…) : bouton vers la page d'activation du compte. */
+export function staffInvitationEmail(params: {
+  roleLabel: string;
+  inviteUrl: string;
+  validDays: number;
+  locale: Locale;
+}): RenderedEmail {
+  const { roleLabel, inviteUrl, validDays, locale } = params;
+  const t = translatorFor(locale);
+
+  const text = [
+    t("emails.staffInvitation.hello"),
+    "",
+    t("emails.staffInvitation.intro", { role: roleLabel }),
+    "",
+    t("emails.staffInvitation.steps"),
+    "",
+    inviteUrl,
+    "",
+    t("emails.staffInvitation.validity", { days: validDays }),
+    "",
+    t("emails.staffInvitation.notYou"),
+    "",
+    t("emails.team"),
+  ].join("\n");
+
+  const html = renderEmailLayout({
+    locale,
+    preheader: t("emails.staffInvitation.preheader"),
+    title: t("emails.staffInvitation.title"),
+    bodyHtml: `
+      <p style="margin:0 0 16px">${escapeHtml(t("emails.staffInvitation.hello"))}</p>
+      <p style="margin:0 0 16px">${escapeHtml(t("emails.staffInvitation.intro", { role: roleLabel }))}</p>
+      <p style="margin:0 0 16px">${escapeHtml(t("emails.staffInvitation.steps"))}</p>`,
+    cta: { label: t("emails.staffInvitation.button"), url: inviteUrl },
+    afterCtaHtml: `
+      <p style="${panel}">⏱️ ${escapeHtml(t("emails.staffInvitation.validity", { days: validDays }))}</p>
+      <p style="margin:0 0 6px">${escapeHtml(t("emails.passwordReset.fallback"))}</p>
+      <p dir="ltr" style="margin:0 0 16px;word-break:break-all;text-align:left"><a href="${escapeHtml(inviteUrl)}" style="color:#b8862f">${escapeHtml(inviteUrl)}</a></p>`,
+    footerNote: t("emails.staffInvitation.notYou"),
+  });
+
+  return { subject: t("emails.staffInvitation.subject"), text, html };
+}

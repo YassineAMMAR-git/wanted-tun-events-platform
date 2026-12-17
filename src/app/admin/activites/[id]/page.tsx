@@ -1,3 +1,4 @@
+import { requireBackOffice } from "@/lib/auth";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { asc, desc, eq } from "drizzle-orm";
@@ -48,6 +49,7 @@ export default async function AdminActivityDetail({
   params: Promise<{ id: string }>;
   searchParams: Promise<{ ok?: string; erreur?: string; dupliquer?: string }>;
 }) {
+  await requireBackOffice();
   const { id } = await params;
   const { ok, erreur, dupliquer } = await searchParams;
   const activityId = Number(id);

@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getTranslations } from "next-intl/server";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentUser, isStaffRole, staffHome } from "@/lib/auth";
 import { DEMO_CLIENT_EMAIL, ensureSeeded } from "@/lib/seed";
 import { safeRedirectPath } from "@/lib/validation/form";
 import { Card } from "@/components/ui";
@@ -21,7 +21,7 @@ export default async function LoginPage({
   await ensureSeeded();
   const { erreur, next, verification, motdepasse } = await searchParams;
   const user = await getCurrentUser();
-  if (user) redirect(safeRedirectPath(next, user.role === "admin" ? "/admin" : "/espace-personnel"));
+  if (user) redirect(safeRedirectPath(next, isStaffRole(user.role) ? staffHome(user) : "/espace-personnel"));
 
   const t = await getTranslations("auth");
   const result = verification && verification in VERIFICATION_TONES ? (verification as VerificationResult) : null;

@@ -1,3 +1,4 @@
+import { canSeeRevenue, requireBackOffice } from "@/lib/auth";
 import { closeConfirmations } from "@/lib/subscriptions";
 import Link from "next/link";
 import { and, asc, desc, eq, gte, ne, or, sql } from "drizzle-orm";
@@ -22,6 +23,7 @@ export default async function AdminDashboard({
 }: {
   searchParams: Promise<{ ok?: string; erreur?: string }>;
 }) {
+  const viewer = await requireBackOffice();
   const { ok, erreur } = await searchParams;
   const [locale, t, tCommon, tStatus] = await Promise.all([
     getLocale(),
@@ -33,7 +35,8 @@ export default async function AdminDashboard({
   await closeConfirmations();
   const [stats, revenue, upcoming, latestClients, latestSubs] = await Promise.all([
     getAdminStats(),
-    getRevenueStats(),
+    // Chiffre d'affaires : administrateur uniquement.
+    canSeeRevenue(viewer) ? getRevenueStats() : Promise.resolve(null),
     db
       .select({
         session: sessions,
@@ -77,11 +80,13 @@ export default async function AdminDashboard({
       <Flash ok={ok} erreur={erreur} />
 
       <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <Stat
-          label={t("revenue")}
-          value={formatPrice(revenue.total, locale)}
-          hint={t("revenueMonthHint", { amount: formatPrice(revenue.month, locale) })}
-        />
+        {revenue ? (
+          <Stat
+            label={t("revenue")}
+            value={formatPrice(revenue.total, locale)}
+            hint={t("revenueMonthHint", { amount: formatPrice(revenue.month, locale) })}
+          />
+        ) : null}
         <Stat label={t("clients")} value={stats.clients} />
         <Stat label={t("activities")} value={stats.activities} />
         <Stat label={t("scheduled")} value={stats.upcomingSessions} hint={t("scheduledHint", { count: stats.sessions })} />

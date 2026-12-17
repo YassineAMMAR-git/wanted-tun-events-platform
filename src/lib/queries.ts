@@ -18,6 +18,8 @@ import {
   subscriptions,
   ticketPrices,
   users,
+  USER_ROLES,
+  type UserRole,
 } from "@/db/schema";
 import type { Locale } from "@/i18n/config";
 import { localize } from "@/lib/i18n/content";
@@ -519,7 +521,7 @@ function adminClientConditions(filters: AdminClientFilters): SQL[] {
       )!,
     );
   }
-  if (filters.role === "admin" || filters.role === "client") conditions.push(eq(users.role, filters.role));
+  if ((USER_ROLES as readonly string[]).includes(filters.role ?? "")) conditions.push(eq(users.role, filters.role as UserRole));
   if (filters.verifie === "oui") conditions.push(isNotNull(users.emailVerifiedAt));
   if (filters.verifie === "non") conditions.push(isNull(users.emailVerifiedAt));
   if (filters.abo === "actif") {

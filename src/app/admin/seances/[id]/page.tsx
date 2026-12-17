@@ -2,7 +2,7 @@ import { confirmationDeadline, isConfirmationClosed } from "@/lib/attendance";
 import { closeConfirmations, defaultManualPriceCents } from "@/lib/subscriptions";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { asc, eq, ne } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { getLocale, getTranslations } from "next-intl/server";
 import { db } from "@/db";
 import { ACTIVITY_TRANSLATABLE, activities, attendances, sessions, subscriptions, users } from "@/db/schema";
@@ -27,6 +27,7 @@ import {
 } from "@/lib/format";
 import { localize } from "@/lib/i18n/content";
 import { Card, SectionTitle, Stat } from "@/components/ui";
+import { canManage, requireSessionAccess } from "@/lib/auth";
 import { Flash } from "@/components/flash";
 import { TranslationFields } from "@/components/translation-fields";
 
@@ -47,6 +48,9 @@ export default async function AdminSessionDetail({
   const { ok, erreur } = await searchParams;
   const sessionId = Number(id);
   if (!Number.isFinite(sessionId)) notFound();
+  // Coach : séances de son périmètre seulement ; il modifie la date et le lieu, sans voir les montants.
+  const viewer = await requireSessionAccess(sessionId);
+  const fullAccess = canManage(viewer);
 
   const [locale, t, tActivity, tCommon, tStatus] = await Promise.all([
     getLocale(),
@@ -78,7 +82,7 @@ export default async function AdminSessionDetail({
       .leftJoin(subscriptions, eq(subscriptions.id, attendances.subscriptionId))
       .where(eq(attendances.sessionId, sessionId))
       .orderBy(asc(users.lastName)),
-    db.select().from(users).where(ne(users.role, "admin")).orderBy(asc(users.lastName)),
+    db.select().from(users).where(eq(users.role, "client")).orderBy(asc(users.lastName)),
     defaultManualPriceCents(row.activity.id),
   ]);
 
@@ -128,40 +132,46 @@ export default async function AdminSessionDetail({
           <input type="hidden" name="id" value={session.id} />
           <input type="hidden" name="activityId" value={row.activity.id} />
           <input type="hidden" name="redirectTo" value="session" />
-          <div className="sm:col-span-2 lg:col-span-4">
-            <TranslationFields
-              gridClassName="grid gap-3 sm:grid-cols-2"
-              values={{ title: session.title, notes: session.notes }}
-              translations={session.translations}
-              fields={[
-                { name: "title", label: tActivity("title"), maxLength: 180 },
-                { name: "notes", label: t("notes"), maxLength: 2000 },
-              ]}
-            />
-          </div>
+          {fullAccess ? (
+            <div className="sm:col-span-2 lg:col-span-4">
+              <TranslationFields
+                gridClassName="grid gap-3 sm:grid-cols-2"
+                values={{ title: session.title, notes: session.notes }}
+                translations={session.translations}
+                fields={[
+                  { name: "title", label: tActivity("title"), maxLength: 180 },
+                  { name: "notes", label: t("notes"), maxLength: 2000 },
+                ]}
+              />
+            </div>
+          ) : null}
           <div>
             <label className="label">{tActivity("dateTime")}</label>
             <input name="startsAt" type="datetime-local" defaultValue={toDateTimeLocalValue(session.startsAt)} className="input" />
           </div>
-          <div>
-            <label className="label">{tActivity("durationShort")}</label>
-            <input
-              name="durationHours"
-              type="number"
-              min={0.25}
-              step="any"
-              defaultValue={minutesToHoursInput(session.durationMinutes)}
-              className="input"
-            />
-          </div>
-          <div>
-            <label className="label">{tActivity("status")}</label>
-            <select name="status" defaultValue={session.status} className="select">
-              <option value="scheduled">{tStatus("session.scheduled")}</option>
-              <option value="cancelled">{tStatus("session.cancelled")}</option>
-              <option value="postponed">{tStatus("session.postponed")}</option>
-            </select>
-          </div>
+          {fullAccess ? (
+            <>
+              <div>
+                <label className="label">{tActivity("durationShort")}</label>
+                <input
+                  name="durationHours"
+                  type="number"
+                  min={0.25}
+                  step="any"
+                  defaultValue={minutesToHoursInput(session.durationMinutes)}
+                  className="input"
+                />
+              </div>
+              <div>
+                <label className="label">{tActivity("status")}</label>
+                <select name="status" defaultValue={session.status} className="select">
+                  <option value="scheduled">{tStatus("session.scheduled")}</option>
+                  <option value="cancelled">{tStatus("session.cancelled")}</option>
+                  <option value="postponed">{tStatus("session.postponed")}</option>
+                </select>
+              </div>
+            </>
+          ) : null}
           <div>
             <label className="label">{tActivity("location")}</label>
             <input name="location" maxLength={240} defaultValue={session.location ?? ""} className="input" />
@@ -173,7 +183,7 @@ export default async function AdminSessionDetail({
           </div>
         </form>
 
-        {session.status === "scheduled" ? (
+        {fullAccess && session.status === "scheduled" ? (
           <div className="mt-3 flex flex-wrap gap-2">
             <form action={setSessionStatusAction}>
               <input type="hidden" name="id" value={session.id} />
@@ -216,9 +226,15 @@ export default async function AdminSessionDetail({
                 return (
                   <tr key={participant.attendance.id}>
                     <td>
-                      <Link href={`/admin/clients/${participant.user.id}`} className="font-semibold text-zinc-900 hover:text-gold-dark">
-                        {participant.user.firstName} {participant.user.lastName}
-                      </Link>
+                      {fullAccess ? (
+                        <Link href={`/admin/clients/${participant.user.id}`} className="font-semibold text-zinc-900 hover:text-gold-dark">
+                          {participant.user.firstName} {participant.user.lastName}
+                        </Link>
+                      ) : (
+                        <span className="font-semibold text-zinc-900">
+                          {participant.user.firstName} {participant.user.lastName}
+                        </span>
+                      )}
                     </td>
                     <td className="text-zinc-600">
                       <span dir="ltr">{participant.user.email}</span>
@@ -233,7 +249,9 @@ export default async function AdminSessionDetail({
                         ? t("packMembership", { id: participant.attendance.subscriptionId ?? 0 })
                         : participant.subscriptionKind === "ticket"
                           ? t("packTicket")
-                          : t("packManual", { amount: formatPrice(participant.attendance.amountCents ?? 0, locale) })}
+                          : fullAccess
+                            ? t("packManual", { amount: formatPrice(participant.attendance.amountCents ?? 0, locale) })
+                            : t("packManualNoAmount")}
                     </td>
                     <td>
                       <span className={`badge ${ATTENDANCE_STATUS[status].className}`}>
@@ -312,26 +330,28 @@ export default async function AdminSessionDetail({
                 ))}
               </select>
             </div>
-            <div className="sm:w-40">
-              <label className="label" htmlFor="amount">
-                {t("amount")}
-              </label>
-              <input
-                id="amount"
-                name="amount"
-                type="number"
-                min={0}
-                step="0.01"
-                defaultValue={(manualPrice / 100).toFixed(2)}
-                className="input"
-                dir="ltr"
-              />
-            </div>
+            {fullAccess ? (
+              <div className="sm:w-40">
+                <label className="label" htmlFor="amount">
+                  {t("amount")}
+                </label>
+                <input
+                  id="amount"
+                  name="amount"
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  defaultValue={(manualPrice / 100).toFixed(2)}
+                  className="input"
+                  dir="ltr"
+                />
+              </div>
+            ) : null}
             <button className="btn btn-primary" type="submit">
               {tCommon("add")}
             </button>
           </form>
-          <p className="mt-2 text-xs text-zinc-500">{t("amountHint")}</p>
+          {fullAccess ? <p className="mt-2 text-xs text-zinc-500">{t("amountHint")}</p> : null}
           <label className="mt-3 flex items-start gap-2 text-sm text-zinc-700">
             <input type="checkbox" name="outsidePack" form="add-participant" className="mt-1" />
             <span>

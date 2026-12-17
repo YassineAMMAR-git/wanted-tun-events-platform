@@ -1,6 +1,6 @@
 import { closeConfirmations } from "@/lib/subscriptions";
 import Link from "next/link";
-import { and, asc, desc, eq, gte, ilike, lt, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, gte, ilike, inArray, lt, lte, or, sql, type SQL } from "drizzle-orm";
 import { getLocale, getTranslations } from "next-intl/server";
 import { db } from "@/db";
 import { ACTIVITY_TRANSLATABLE, CATEGORY_TRANSLATABLE, SESSION_TRANSLATABLE, activities, categories, sessions } from "@/db/schema";
@@ -9,7 +9,8 @@ import { localize } from "@/lib/i18n/content";
 import { Card, SectionTitle, Stat } from "@/components/ui";
 import { FilterBar, FilterDate, FilterSelect, FilterText } from "@/components/filter-bar";
 import { Flash } from "@/components/flash";
-import { deleteSessionDocumentAction } from "@/app/actions/admin";
+import { createSessionAction, deleteSessionDocumentAction } from "@/app/actions/admin";
+import { canManage, canSeeRevenue, managedActivityIds, requireStaff } from "@/lib/auth";
 import { formatFileSize, listSessionDocuments } from "@/lib/session-documents";
 import { SessionDocumentsCell } from "@/app/admin/_components/session-documents-cell";
 
@@ -56,6 +57,11 @@ export default async function AdminSessionsPage({
   }>;
 }) {
   const { ok, erreur, vue, q, activite, statut, du, au, tri } = await searchParams;
+  // Coach : seulement les séances des activités de son périmètre, sans chiffre d'affaires.
+  const viewer = await requireStaff();
+  const fullAccess = canManage(viewer);
+  const showRevenue = canSeeRevenue(viewer);
+  const scopeIds = await managedActivityIds(viewer);
   const scope = vue === "passees" ? "past" : vue === "toutes" ? "all" : "upcoming";
   const [locale, t, tCommon, tStatus] = await Promise.all([
     getLocale(),
@@ -63,6 +69,7 @@ export default async function AdminSessionsPage({
     getTranslations("common"),
     getTranslations("status"),
   ]);
+  const tActivity = await getTranslations("admin.activityDetail");
 
   // Présences clôturées 48 h avant la séance : les compteurs affichés sont à jour.
   await closeConfirmations();
@@ -70,6 +77,7 @@ export default async function AdminSessionsPage({
   const search = q?.trim().slice(0, 100);
   const conditions: SQL[] =
     scope === "past" ? [lt(sessions.startsAt, new Date())] : scope === "all" ? [] : [gte(sessions.startsAt, new Date())];
+  if (scopeIds !== null) conditions.push(scopeIds.length > 0 ? inArray(sessions.activityId, scopeIds) : sql`false`);
 
   if (search) {
     const like = `%${search}%`;
@@ -88,7 +96,9 @@ export default async function AdminSessionsPage({
 
   const order = tri === "recent" ? [desc(sessions.startsAt)] : [asc(sessions.startsAt)];
 
-  const activityList = await db.select().from(activities).orderBy(asc(activities.name));
+  const activityList = (await db.select().from(activities).orderBy(asc(activities.name))).filter(
+    (row) => scopeIds === null || scopeIds.includes(row.id),
+  );
 
   const rows = await db
     .select({
@@ -98,7 +108,7 @@ export default async function AdminSessionsPage({
       total: sql<number>`(select count(*) from attendances a where a.session_id = ${sessions.id})::int`,
       confirmed: sql<number>`(select count(*) from attendances a where a.session_id = ${sessions.id} and a.status = 'confirmed')::int`,
       declined: sql<number>`(select count(*) from attendances a where a.session_id = ${sessions.id} and a.status = 'declined')::int`,
-      revenueCents: SESSION_REVENUE,
+      revenueCents: showRevenue ? SESSION_REVENUE : sql<number>`0`,
     })
     .from(sessions)
     .innerJoin(activities, eq(activities.id, sessions.activityId))
@@ -148,13 +158,70 @@ export default async function AdminSessionsPage({
 
       <SectionTitle eyebrow={t("eyebrow")} title={t("title")} subtitle={t("subtitle")} />
 
-      <section className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+      <section className={`grid gap-4 sm:grid-cols-2 ${showRevenue ? "lg:grid-cols-5" : "lg:grid-cols-4"}`}>
         <Stat label={t("statShown")} value={rows.length} />
         <Stat label={t("statParticipants")} value={totals.participants} />
         <Stat label={t("statConfirmed")} value={totals.confirmed} />
         <Stat label={t("statDeclined")} value={totals.declined} />
-        <Stat label={t("statRevenue")} value={formatPrice(totals.revenueCents, locale)} hint={t("statRevenueHint")} />
+        {showRevenue ? (
+          <Stat label={t("statRevenue")} value={formatPrice(totals.revenueCents, locale)} hint={t("statRevenueHint")} />
+        ) : null}
       </section>
+
+      {scopeIds !== null && scopeIds.length === 0 ? (
+        <p role="note" className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-gold-dark">
+          {t("noScope")}
+        </p>
+      ) : (
+        <details className="card p-5" open={!fullAccess && rows.length === 0}>
+          <summary className="cursor-pointer text-base font-bold text-zinc-900">➕ {t("newSessionTitle")}</summary>
+          <p className="mt-1 text-sm text-zinc-600">{t("newSessionHint")}</p>
+          <form action={createSessionAction} className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            <input type="hidden" name="redirectTo" value="sessions" />
+            <div className="lg:col-span-2">
+              <label className="label" htmlFor="new-activity">
+                {t("filterActivity")}
+              </label>
+              <select id="new-activity" name="activityId" required className="select">
+                {activityList.map((row) => (
+                  <option key={row.id} value={row.id}>
+                    {localize(row, locale, ACTIVITY_TRANSLATABLE).name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="label" htmlFor="new-startsAt">
+                {tActivity("dateTime")}
+              </label>
+              <input id="new-startsAt" name="startsAt" type="datetime-local" required className="input" />
+            </div>
+            <div>
+              <label className="label" htmlFor="new-duration">
+                {tActivity("durationShort")}
+              </label>
+              <input id="new-duration" name="durationHours" type="number" min={0.25} step="any" defaultValue={1.5} className="input" />
+            </div>
+            <div>
+              <label className="label" htmlFor="new-location">
+                {tActivity("location")}
+              </label>
+              <input id="new-location" name="location" maxLength={240} className="input" />
+            </div>
+            <div className="sm:col-span-2 lg:col-span-5">
+              <label className="label" htmlFor="new-title">
+                {tActivity("title")}
+              </label>
+              <input id="new-title" name="title" maxLength={180} className="input" />
+            </div>
+            <div className="sm:col-span-2 lg:col-span-5">
+              <button className="btn btn-primary btn-sm" type="submit">
+                {t("newSessionSubmit")}
+              </button>
+            </div>
+          </form>
+        </details>
+      )}
 
       <div className="flex flex-wrap gap-2">
         {views.map((option) => (
@@ -215,7 +282,7 @@ export default async function AdminSessionsPage({
               <th>{t("colSession")}</th>
               <th className="text-center">{t("colRegistered")}</th>
               <th>{t("colStatus")}</th>
-              <th>{t("colRevenue")}</th>
+              {showRevenue ? <th>{t("colRevenue")}</th> : null}
               <th>{t("colDocuments")}</th>
               <th>{t("participants")}</th>
             </tr>
@@ -237,12 +304,16 @@ export default async function AdminSessionsPage({
                     </span>
                   </td>
                   <td className="min-w-44 max-w-64">
-                    <Link
-                      href={`/admin/activites/${row.activity.id}`}
-                      className="font-semibold text-zinc-900 hover:text-gold-dark"
-                    >
-                      {localize(row.activity, locale, ACTIVITY_TRANSLATABLE).name}
-                    </Link>
+                    {fullAccess ? (
+                      <Link
+                        href={`/admin/activites/${row.activity.id}`}
+                        className="font-semibold text-zinc-900 hover:text-gold-dark"
+                      >
+                        {localize(row.activity, locale, ACTIVITY_TRANSLATABLE).name}
+                      </Link>
+                    ) : (
+                      <span className="font-semibold text-zinc-900">{localize(row.activity, locale, ACTIVITY_TRANSLATABLE).name}</span>
+                    )}
                     <span className="block text-xs text-zinc-500">
                       {localize(row.category, locale, CATEGORY_TRANSLATABLE).name}
                       {session.title ? ` · ${session.title}` : ""}
@@ -264,9 +335,11 @@ export default async function AdminSessionsPage({
                   <td className="whitespace-nowrap">
                     <span className={`badge ${SESSION_STATUS_STYLES[status]}`}>{tStatus(`session.${status}`)}</span>
                   </td>
-                  <td className="whitespace-nowrap font-semibold text-zinc-900">
-                    {session.status === "scheduled" ? formatPrice(row.revenueCents, locale) : tCommon("none")}
-                  </td>
+                  {showRevenue ? (
+                    <td className="whitespace-nowrap font-semibold text-zinc-900">
+                      {session.status === "scheduled" ? formatPrice(row.revenueCents, locale) : tCommon("none")}
+                    </td>
+                  ) : null}
                   <td>
                     <SessionDocumentsCell
                       sessionId={session.id}
@@ -289,7 +362,7 @@ export default async function AdminSessionsPage({
             })}
             {rows.length === 0 ? (
               <tr>
-                <td colSpan={7} className="text-center text-zinc-500">
+                <td colSpan={showRevenue ? 7 : 6} className="text-center text-zinc-500">
                   {t("empty")}
                 </td>
               </tr>

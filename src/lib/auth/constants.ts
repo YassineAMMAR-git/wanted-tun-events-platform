@@ -6,7 +6,14 @@ export const SESSION_COOKIE_NAME = process.env.NODE_ENV === "production" ? "__Ho
 export const SESSION_TTL_MS = {
   client: 30 * 24 * 60 * 60 * 1000,
   admin: 12 * 60 * 60 * 1000,
+  manager: 12 * 60 * 60 * 1000,
+  coach: 12 * 60 * 60 * 1000,
 } as const;
+
+/** Durée de validité du lien d'invitation d'un membre de l'équipe. */
+export const STAFF_INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** Délai minimum entre deux envois d'invitation pour un même compte. */
+export const STAFF_INVITATION_RESEND_DELAY_MS = 60 * 1000;
 
 export const LOGIN_MAX_ATTEMPTS = 5;
 export const LOGIN_LOCK_MS = 15 * 60 * 1000;

@@ -12,9 +12,11 @@ import {
   HERO_SLIDE_TRANSLATABLE,
   PLAN_TRANSLATABLE,
   SESSION_TRANSLATABLE,
+  STAFF_ROLES,
   activities,
   attendances,
   categories,
+  coachScopes,
   heroSlides,
   notificationRules,
   plans,
@@ -25,9 +27,28 @@ import {
   users,
   type Activity,
   type SessionRow,
+  type StaffRole,
 } from "@/db/schema";
-import { hashPassword, requireAdmin, revokeUserSessions, sendVerificationEmail } from "@/lib/auth";
-import { ADMIN_CLIENT_FIELDS, adminCreateClientSchema, adminUpdateClientSchema } from "@/lib/validation/account";
+import {
+  canAccessActivity,
+  canManage,
+  hashPassword,
+  hasPendingInvitation,
+  inviteStaffMember,
+  requireBackOffice,
+  requireSessionAccess,
+  requireStaff,
+  revokeUserSessions,
+  sendStaffInvitation,
+  sendVerificationEmail,
+} from "@/lib/auth";
+import {
+  ADMIN_CLIENT_FIELDS,
+  STAFF_INVITE_FIELDS,
+  adminCreateClientSchema,
+  adminUpdateClientSchema,
+  staffInviteSchema,
+} from "@/lib/validation/account";
 import { firstIssueMessage, readFields } from "@/lib/validation/form";
 import { activateSubscription, defaultManualPriceCents, membershipEndsAt } from "@/lib/subscriptions";
 import {
@@ -81,11 +102,16 @@ const withMessage = (path: string, kind: "ok" | "erreur", message: string) =>
 
 /* ------------------------------- clients -------------------------------- */
 
+async function userRole(id: number) {
+  return (await db.select({ role: users.role }).from(users).where(eq(users.id, id)).limit(1))[0]?.role ?? null;
+}
+
 export async function createClientAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  const actor = await requireBackOffice();
   const parsed = adminCreateClientSchema.safeParse(readFields(formData, ADMIN_CLIENT_FIELDS));
   if (!parsed.success) redirect(withMessage("/admin/clients", "erreur", firstIssueMessage(parsed.error)));
   const data = parsed.data;
+  if (data.role === "admin" && actor.role !== "admin") redirect(withMessage("/admin/clients", "erreur", "adminOnly"));
 
   const existing = await db.select({ id: users.id }).from(users).where(eq(users.email, data.email)).limit(1);
   if (existing.length > 0) redirect(withMessage("/admin/clients", "erreur", "emailTaken"));
@@ -114,7 +140,7 @@ export async function createClientAction(formData: FormData): Promise<void> {
 }
 
 export async function updateClientAction(formData: FormData): Promise<void> {
-  const admin = await requireAdmin();
+  const admin = await requireBackOffice();
   const parsed = adminUpdateClientSchema.safeParse(readFields(formData, ADMIN_CLIENT_FIELDS));
   const rawId = Number(formData.get("id"));
   const back = Number.isInteger(rawId) && rawId > 0 ? `/admin/clients/${rawId}` : "/admin/clients";
@@ -123,7 +149,11 @@ export async function updateClientAction(formData: FormData): Promise<void> {
 
   const current = (await db.select().from(users).where(eq(users.id, data.id)).limit(1))[0];
   if (!current) redirect(withMessage("/admin/clients", "erreur", "clientNotFound"));
-  if (current.id === admin.id && data.role !== "admin") redirect(withMessage(back, "erreur", "cannotDemoteSelf"));
+  if (current.id === admin.id && data.role !== current.role) redirect(withMessage(back, "erreur", "cannotDemoteSelf"));
+  // Un manager ne touche jamais à un compte administrateur et ne donne jamais ce rôle.
+  if (admin.role !== "admin" && (current.role === "admin" || data.role === "admin")) {
+    redirect(withMessage(back, "erreur", "adminOnly"));
+  }
 
   const emailChanged = data.email !== current.email;
   if (emailChanged) {
@@ -162,7 +192,7 @@ export async function updateClientAction(formData: FormData): Promise<void> {
 }
 
 export async function resendClientVerificationAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   const id = num(formData, "id");
   const back = `/admin/clients/${id}`;
   const client = (await db.select().from(users).where(eq(users.id, id)).limit(1))[0];
@@ -179,9 +209,10 @@ export async function resendClientVerificationAction(formData: FormData): Promis
 }
 
 export async function deleteClientAction(formData: FormData): Promise<void> {
-  const admin = await requireAdmin();
+  const admin = await requireBackOffice();
   const id = num(formData, "id");
   if (id === admin.id) redirect(withMessage("/admin/clients", "erreur", "cannotDeleteSelf"));
+  if (admin.role !== "admin" && (await userRole(id)) === "admin") redirect(withMessage("/admin/clients", "erreur", "adminOnly"));
   await db.delete(users).where(eq(users.id, id));
   redirect(withMessage("/admin/clients", "ok", "clientDeleted"));
 }
@@ -205,7 +236,7 @@ function categoryValues(formData: FormData) {
 }
 
 export async function createCategoryAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   const values = categoryValues(formData);
   if (!values.name) redirect(withMessage("/admin/categories", "erreur", "categoryNameRequired"));
 
@@ -222,7 +253,7 @@ export async function createCategoryAction(formData: FormData): Promise<void> {
 }
 
 export async function updateCategoryAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   const id = num(formData, "id");
   const values = categoryValues(formData);
   if (!values.name) redirect(withMessage("/admin/categories", "erreur", "categoryNameRequired"));
@@ -238,7 +269,7 @@ export async function updateCategoryAction(formData: FormData): Promise<void> {
  * est en `cascade`, un effacement emporterait donc activités, séances et abonnements.
  */
 export async function deleteCategoryAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   const id = num(formData, "id");
 
   const [{ count }] = await db
@@ -284,7 +315,7 @@ function revalidateSlides() {
 }
 
 export async function createSlideAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   const { values, error } = slideValues(formData);
   if (error) redirect(withMessage("/admin/carrousel", "erreur", error));
 
@@ -294,7 +325,7 @@ export async function createSlideAction(formData: FormData): Promise<void> {
 }
 
 export async function updateSlideAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   const id = num(formData, "id");
   const { values, error } = slideValues(formData);
   if (error) redirect(withMessage("/admin/carrousel", "erreur", error));
@@ -305,7 +336,7 @@ export async function updateSlideAction(formData: FormData): Promise<void> {
 }
 
 export async function deleteSlideAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   await db.delete(heroSlides).where(eq(heroSlides.id, num(formData, "id")));
   revalidateSlides();
   redirect(withMessage("/admin/carrousel", "ok", "slideDeleted"));
@@ -399,7 +430,7 @@ async function syncTicketPrices(activityId: number, formData: FormData): Promise
 }
 
 export async function createActivityAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   const values = activityValues(formData);
   if (!values.name) redirect(withMessage("/admin/activites", "erreur", "activityNameRequired"));
   const ticketError = ticketUrlError(formData, values);
@@ -429,7 +460,7 @@ export async function createActivityAction(formData: FormData): Promise<void> {
 }
 
 export async function updateActivityAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   const id = num(formData, "id");
   const values = activityValues(formData);
   if (!values.name) redirect(withMessage(`/admin/activites/${id}`, "erreur", "activityNameRequired"));
@@ -447,7 +478,7 @@ export async function updateActivityAction(formData: FormData): Promise<void> {
 }
 
 export async function deleteActivityAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   const id = num(formData, "id");
   await db.delete(activities).where(eq(activities.id, id));
   redirect(withMessage("/admin/activites", "ok", "activityDeleted"));
@@ -456,10 +487,13 @@ export async function deleteActivityAction(formData: FormData): Promise<void> {
 /* -------------------------------- séances -------------------------------- */
 
 export async function createSessionAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  const user = await requireStaff();
   const activityId = num(formData, "activityId");
+  // Coach : uniquement les activités de son périmètre ; il revient toujours sur la liste des séances.
+  if (!activityId || !(await canAccessActivity(user, activityId))) redirect(withMessage("/admin/seances", "erreur", "outOfScope"));
+  const back = !canManage(user) || str(formData, "redirectTo") === "sessions" ? "/admin/seances" : `/admin/activites/${activityId}`;
   const startsAt = parseParisDateTime(str(formData, "startsAt"));
-  if (!activityId || !startsAt) redirect(withMessage(`/admin/activites/${activityId}`, "erreur", "dateRequired"));
+  if (!startsAt) redirect(withMessage(back, "erreur", "dateRequired"));
 
   // Les abonnés à qui il reste des séances dans leur pack y sont inscrits (jamais au-delà de leurs séances payées).
   const created = await createSessionWithPacks({
@@ -474,8 +508,8 @@ export async function createSessionAction(formData: FormData): Promise<void> {
   });
 
   // Case cochée : tous les clients sont prévenus par e-mail, en arrière-plan (l'administration n'attend pas les envois).
-  // Rien pour une activité masquée ou une date passée (voir announceNewSession).
-  const announce = str(formData, "notifyClients") === "on" && created !== undefined;
+  // Rien pour une activité masquée ou une date passée (voir announceNewSession). Envoi à tous les clients : pas pour un coach.
+  const announce = canManage(user) && str(formData, "notifyClients") === "on" && created !== undefined;
   if (announce) {
     after(() =>
       announceNewSession(created.id)
@@ -484,29 +518,37 @@ export async function createSessionAction(formData: FormData): Promise<void> {
     );
   }
   revalidatePath("/admin/seances");
-  redirect(withMessage(`/admin/activites/${activityId}`, "ok", announce ? "sessionAddedAnnounced" : "sessionAdded"));
+  redirect(withMessage(back, "ok", announce ? "sessionAddedAnnounced" : "sessionAdded"));
 }
 
 export async function updateSessionAction(formData: FormData): Promise<void> {
-  await requireAdmin();
   const id = num(formData, "id");
+  const user = await requireSessionAccess(id);
+  const fullAccess = canManage(user);
   const activityId = num(formData, "activityId");
   const startsAt = parseParisDateTime(str(formData, "startsAt"));
-  const backTo = str(formData, "redirectTo") === "session" ? `/admin/seances/${id}` : activityId ? `/admin/activites/${activityId}` : "/admin/seances";
+  const backTo =
+    !fullAccess || str(formData, "redirectTo") === "session"
+      ? `/admin/seances/${id}`
+      : activityId
+        ? `/admin/activites/${activityId}`
+        : "/admin/seances";
   if (!startsAt) redirect(withMessage(backTo, "erreur", "dateInvalid"));
+  // Coach : seulement la date et le lieu (studio) ; le reste de la séance n'est pas modifié.
+  const values = fullAccess
+    ? {
+        title: str(formData, "title") || null,
+        startsAt,
+        durationMinutes: durationMinutes(formData),
+        location: str(formData, "location") || null,
+        notes: str(formData, "notes") || null,
+        translations: readTranslations(formData, SESSION_TRANSLATABLE),
+        status: sessionStatus(str(formData, "status")),
+      }
+    : { startsAt, location: str(formData, "location") || null };
   // Packs remis au juste compte dans la même transaction : séance annulée ou reportée remplacée par la suivante ;
   // séance reprogrammée reprise par ses abonnés, qui rendent alors leur séance de remplacement.
-  const change = await runPackOperation(backTo, () =>
-    changeSession(id, {
-      title: str(formData, "title") || null,
-      startsAt,
-      durationMinutes: durationMinutes(formData),
-      location: str(formData, "location") || null,
-      notes: str(formData, "notes") || null,
-      translations: readTranslations(formData, SESSION_TRANSLATABLE),
-      status: sessionStatus(str(formData, "status")),
-    }),
-  );
+  const change = await runPackOperation(backTo, () => changeSession(id, values));
   if (change.result === "notFound") redirect(withMessage(backTo, "erreur", "sessionNotFound"));
   if (change.result === "startedWithPacks") redirect(withMessage(backTo, "erreur", "sessionStatusPast"));
   // Date, lieu, durée, intitulé, informations ou statut modifiés : les inscrits (après remise au juste compte) sont prévenus.
@@ -656,7 +698,7 @@ async function notifySessionChange(before: SessionRow, after: SessionRow, activi
 }
 
 export async function setSessionStatusAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   const id = num(formData, "id");
   const status = str(formData, "status") || "scheduled";
   const requested = str(formData, "redirectTo");
@@ -674,7 +716,7 @@ export async function setSessionStatusAction(formData: FormData): Promise<void> 
 }
 
 export async function deleteSessionAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   const id = num(formData, "id");
   const activityId = num(formData, "activityId");
   const back = activityId ? `/admin/activites/${activityId}` : "/admin/seances";
@@ -688,21 +730,21 @@ export async function deleteSessionAction(formData: FormData): Promise<void> {
 /* ------------------------------ participations --------------------------- */
 
 export async function setAttendanceStatusAction(formData: FormData): Promise<void> {
-  await requireAdmin();
   const id = num(formData, "id");
   const sessionId = num(formData, "sessionId");
+  await requireSessionAccess(sessionId);
   const status = str(formData, "status") || "pending";
   await db
     .update(attendances)
     .set({ status, respondedAt: new Date(), responseChannel: "administration" })
-    .where(eq(attendances.id, id));
+    .where(and(eq(attendances.id, id), eq(attendances.sessionId, sessionId)));
   revalidatePath(`/admin/seances/${sessionId}`);
   redirect(withMessage(`/admin/seances/${sessionId}`, "ok", "attendanceUpdated"));
 }
 
 export async function addParticipantAction(formData: FormData): Promise<void> {
-  await requireAdmin();
   const sessionId = num(formData, "sessionId");
+  const user = await requireSessionAccess(sessionId);
   const userId = num(formData, "userId");
   const back = `/admin/seances/${sessionId}`;
   const row = await loadSessionWithActivity(sessionId);
@@ -710,7 +752,10 @@ export async function addParticipantAction(formData: FormData): Promise<void> {
   // Abonné à l'activité : la séance est prise sur son pack (jamais en plus), sauf « hors abonnement » coché.
   // Place hors abonnement : son montant compte dans le chiffre d'affaires (prix de l'activité si non saisi, 0 si offerte).
   const outsidePack = bool(formData, "outsidePack");
-  const amountCents = await manualAmountCents(formData, row.activity.id);
+  // Le coach ne voit pas les montants : une place hors abonnement compte au prix proposé de l'activité.
+  const amountCents = canManage(user)
+    ? await manualAmountCents(formData, row.activity.id)
+    : await defaultManualPriceCents(row.activity.id);
   const { result } = await runPackOperation(back, () => addParticipant({ sessionId, userId, outsidePack, amountCents }));
   if (result === "packFull") redirect(withMessage(back, "erreur", "participantPackFull"));
   if (result === "notFound") redirect(withMessage("/admin/seances", "erreur", "sessionNotFound"));
@@ -781,9 +826,9 @@ async function notifyParticipantAdded(userId: number, sessionRow: SessionRow, ac
 }
 
 export async function removeParticipantAction(formData: FormData): Promise<void> {
-  await requireAdmin();
   const id = num(formData, "id");
   const sessionId = num(formData, "sessionId");
+  await requireSessionAccess(sessionId);
   const back = `/admin/seances/${sessionId}`;
   // Séance d'un pack déjà passée : refusé (elle est décomptée). Séance à venir : perdue, sauf si « Rendre la séance au
   // client » est cochée (le client est alors inscrit à une autre séance).
@@ -794,9 +839,9 @@ export async function removeParticipantAction(formData: FormData): Promise<void>
 }
 
 export async function deleteSessionDocumentAction(formData: FormData): Promise<void> {
-  await requireAdmin();
   const id = num(formData, "id");
   const sessionId = num(formData, "sessionId");
+  await requireSessionAccess(sessionId);
   await db.delete(sessionDocuments).where(and(eq(sessionDocuments.id, id), eq(sessionDocuments.sessionId, sessionId)));
   redirect(sessionsReturnUrl(formData.get("returnTo"), sessionId, "ok", "documentDeleted"));
 }
@@ -831,7 +876,7 @@ async function activityOffersMemberships(activityId: number): Promise<boolean> {
 }
 
 export async function createPlanAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   const activityId = num(formData, "activityId");
   const values = planValues(formData);
   const back = planBackPath(formData);
@@ -846,7 +891,7 @@ export async function createPlanAction(formData: FormData): Promise<void> {
 }
 
 export async function updatePlanAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   const id = num(formData, "id");
   const values = planValues(formData);
   const back = planBackPath(formData);
@@ -863,7 +908,7 @@ export async function updatePlanAction(formData: FormData): Promise<void> {
 }
 
 export async function togglePlanAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   const id = num(formData, "id");
   const isActive = str(formData, "isActive") === "true";
   await db.update(plans).set({ isActive }).where(eq(plans.id, id));
@@ -872,7 +917,7 @@ export async function togglePlanAction(formData: FormData): Promise<void> {
 }
 
 export async function deletePlanAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   await db.delete(plans).where(eq(plans.id, num(formData, "id")));
   redirect(withMessage("/admin/abonnements", "ok", "planDeleted"));
 }
@@ -880,7 +925,7 @@ export async function deletePlanAction(formData: FormData): Promise<void> {
 /* --------------------------- abonnements clients ------------------------- */
 
 export async function setSubscriptionStatusAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   const id = num(formData, "id");
   const userId = num(formData, "userId");
   const action = str(formData, "action");
@@ -943,7 +988,7 @@ async function withSubscriptionLock(id: number, work: Parameters<typeof withPack
 
 /** « Ne pas attribuer » : le pack n'a plus de séance à attribuer (l'administration juge ce crédit non dû). */
 export async function clearPackPendingAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   await clearPackPending(num(formData, "id"));
   revalidatePath("/admin/abonnements");
   redirect(withMessage("/admin/abonnements#packs-en-attente", "ok", "packPendingCleared"));
@@ -995,7 +1040,7 @@ async function hasPaidMembership(userId: number, planId: number): Promise<boolea
 
 /** L'administration inscrit un client à une formule : abonnement actif tout de suite, sans paiement en ligne. */
 export async function addPlanSubscriberAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   const back = subscribersBackPath(formData);
   const planId = num(formData, "planId");
   const userId = num(formData, "userId");
@@ -1039,7 +1084,7 @@ export async function addPlanSubscriberAction(formData: FormData): Promise<void>
  * et ses séances à venir sont libérées.
  */
 export async function removePlanSubscriberAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   const back = subscribersBackPath(formData);
   const id = num(formData, "id");
   const row = (await db.select().from(subscriptions).where(eq(subscriptions.id, id)).limit(1))[0];
@@ -1064,7 +1109,7 @@ export async function removePlanSubscriberAction(formData: FormData): Promise<vo
  * celles de la nouvelle attribuées.
  */
 export async function changeSubscriptionPlanAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   const back = subscribersBackPath(formData);
   const id = num(formData, "id");
   const targetPlanId = num(formData, "planId");
@@ -1107,7 +1152,7 @@ export async function changeSubscriptionPlanAction(formData: FormData): Promise<
 /* ---------------------------- notifications ----------------------------- */
 
 export async function toggleRuleAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   const id = num(formData, "id");
   const isEnabled = str(formData, "isEnabled") === "true";
   await db.update(notificationRules).set({ isEnabled }).where(eq(notificationRules.id, id));
@@ -1116,7 +1161,7 @@ export async function toggleRuleAction(formData: FormData): Promise<void> {
 }
 
 export async function updateRuleAction(formData: FormData): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   await db
     .update(notificationRules)
     .set({
@@ -1130,8 +1175,115 @@ export async function updateRuleAction(formData: FormData): Promise<void> {
 }
 
 export async function runRemindersAction(): Promise<void> {
-  await requireAdmin();
+  await requireBackOffice();
   await runReminderJob();
   revalidatePath("/admin/notifications");
   redirect(withMessage("/admin/notifications", "ok", "remindersRun"));
+}
+
+/* --------------------------------- équipe -------------------------------- */
+
+const TEAM_PATH = "/admin/equipe";
+
+/** Membre de l'équipe visé par une action, ou retour à la page Équipe avec un message. */
+async function loadStaffTarget(actor: { id: number; role: string }, id: number) {
+  const target = (await db.select().from(users).where(eq(users.id, id)).limit(1))[0];
+  if (!target || !(STAFF_ROLES as readonly string[]).includes(target.role)) {
+    redirect(withMessage(TEAM_PATH, "erreur", "staffNotFound"));
+  }
+  if (target.id === actor.id) redirect(withMessage(TEAM_PATH, "erreur", "staffNotSelf"));
+  // Un manager ne touche jamais à un compte administrateur.
+  if (target.role === "admin" && actor.role !== "admin") redirect(withMessage(TEAM_PATH, "erreur", "adminOnly"));
+  return target;
+}
+
+/**
+ * Invite un membre de l'équipe : compte créé inactif, avec le rôle choisi, et lien d'activation envoyé par e-mail
+ * (informations personnelles puis mot de passe : voir src/lib/auth/staff-invitation.ts).
+ */
+export async function inviteStaffAction(formData: FormData): Promise<void> {
+  const actor = await requireBackOffice();
+  const parsed = staffInviteSchema.safeParse(readFields(formData, STAFF_INVITE_FIELDS));
+  if (!parsed.success) redirect(withMessage(TEAM_PATH, "erreur", firstIssueMessage(parsed.error)));
+  const { email, role } = parsed.data;
+  if (role === "admin" && actor.role !== "admin") redirect(withMessage(TEAM_PATH, "erreur", "adminOnly"));
+
+  const result = await inviteStaffMember({ email, role, invitedBy: actor.id, locale: actor.locale });
+  if (result === "emailTaken") redirect(withMessage(TEAM_PATH, "erreur", "staffEmailTaken"));
+  revalidatePath(TEAM_PATH);
+  redirect(withMessage(TEAM_PATH, "ok", "staffInvited"));
+}
+
+export async function resendStaffInvitationAction(formData: FormData): Promise<void> {
+  const actor = await requireBackOffice();
+  const target = await loadStaffTarget(actor, num(formData, "id"));
+  if (!(await hasPendingInvitation(target.id))) redirect(withMessage(TEAM_PATH, "erreur", "staffAlreadyActive"));
+  const result = await sendStaffInvitation(target, { invitedBy: actor.id });
+  redirect(withMessage(TEAM_PATH, result === "sent" ? "ok" : "erreur", result === "sent" ? "staffInvitationResent" : "verificationThrottled"));
+}
+
+export async function changeStaffRoleAction(formData: FormData): Promise<void> {
+  const actor = await requireBackOffice();
+  const target = await loadStaffTarget(actor, num(formData, "id"));
+  const role = str(formData, "role");
+  if (!(STAFF_ROLES as readonly string[]).includes(role)) redirect(withMessage(TEAM_PATH, "erreur", "validation.roleInvalid"));
+  if (role === "admin" && actor.role !== "admin") redirect(withMessage(TEAM_PATH, "erreur", "adminOnly"));
+  if (role !== target.role) {
+    await db.update(users).set({ role: role as StaffRole, updatedAt: new Date() }).where(eq(users.id, target.id));
+    // Nouveaux droits : la personne se reconnecte.
+    await revokeUserSessions(target.id);
+  }
+  revalidatePath(TEAM_PATH);
+  redirect(withMessage(TEAM_PATH, "ok", "staffRoleChanged"));
+}
+
+/**
+ * Retire une personne de l'équipe. Invitation jamais acceptée : le compte, vide, est supprimé.
+ * Compte activé : il redevient un simple compte client (ses achats éventuels sont conservés), sans périmètre.
+ */
+export async function removeStaffAction(formData: FormData): Promise<void> {
+  const actor = await requireBackOffice();
+  const target = await loadStaffTarget(actor, num(formData, "id"));
+  if (await hasPendingInvitation(target.id)) {
+    await db.delete(users).where(eq(users.id, target.id));
+  } else {
+    await db.transaction(async (tx) => {
+      await tx.update(users).set({ role: "client", updatedAt: new Date() }).where(eq(users.id, target.id));
+      await tx.delete(coachScopes).where(eq(coachScopes.userId, target.id));
+    });
+    await revokeUserSessions(target.id);
+  }
+  revalidatePath(TEAM_PATH);
+  redirect(withMessage(TEAM_PATH, "ok", "staffRemoved"));
+}
+
+/** Périmètre d'un coach : catégories (toutes leurs activités, même futures) et activités cochées. */
+export async function saveCoachScopeAction(formData: FormData): Promise<void> {
+  const actor = await requireBackOffice();
+  const target = await loadStaffTarget(actor, num(formData, "id"));
+  if (target.role !== "coach") redirect(withMessage(TEAM_PATH, "erreur", "scopeCoachOnly"));
+
+  const ids = (key: string) => [...new Set(formData.getAll(key).map(Number).filter((value) => Number.isInteger(value) && value > 0))];
+  const wantedCategories = ids("categoryId");
+  const wantedActivities = ids("activityId");
+  // Seuls les identifiants qui existent encore sont enregistrés.
+  const [categoryRows, activityRows] = await Promise.all([
+    wantedCategories.length
+      ? db.select({ id: categories.id }).from(categories).where(inArray(categories.id, wantedCategories))
+      : Promise.resolve([]),
+    wantedActivities.length
+      ? db.select({ id: activities.id }).from(activities).where(inArray(activities.id, wantedActivities))
+      : Promise.resolve([]),
+  ]);
+
+  await db.transaction(async (tx) => {
+    await tx.delete(coachScopes).where(eq(coachScopes.userId, target.id));
+    const rows = [
+      ...categoryRows.map((row) => ({ userId: target.id, categoryId: row.id })),
+      ...activityRows.map((row) => ({ userId: target.id, activityId: row.id })),
+    ];
+    if (rows.length > 0) await tx.insert(coachScopes).values(rows);
+  });
+  revalidatePath(TEAM_PATH);
+  redirect(`${TEAM_PATH}?ok=scopeSaved#membre-${target.id}`);
 }

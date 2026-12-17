@@ -1,3 +1,4 @@
+import { requireBackOffice } from "@/lib/auth";
 import Link from "next/link";
 import { and, asc, desc, eq, ilike, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import { getLocale, getTranslations } from "next-intl/server";
@@ -50,6 +51,7 @@ export default async function AdminPlansPage({
     inscritsFormule?: string;
   }>;
 }) {
+  await requireBackOffice();
   const { ok, erreur, q, activite, etat, tri, inscritsActivite, inscritsFormule } = await searchParams;
   const [locale, t, tCommon, tStatus, tPlan] = await Promise.all([
     getLocale(),
@@ -140,7 +142,7 @@ export default async function AdminPlansPage({
           )
           .orderBy(asc(users.lastName), asc(users.firstName))
       : [],
-    db.select().from(users).where(ne(users.role, "admin")).orderBy(asc(users.lastName)),
+    db.select().from(users).where(eq(users.role, "client")).orderBy(asc(users.lastName)),
     promoPlanOptions(locale),
     loadPromotions(),
   ]);
